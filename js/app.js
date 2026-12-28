@@ -1,0 +1,340 @@
+(function(){
+'use strict';
+const $=(s,r)=>(r||document).querySelector(s), $$=(s,r)=>[...(r||document).querySelectorAll(s)];
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* data/*.js 가 window.EN2 에 [영역, 세트 번호, 문제들] 을 하나씩 넣어 둔다 */
+const RAW={grammar:[],reading:[],listening:[]};
+const LOADED=(window.EN2||[]).slice().sort((a,b)=>a[1]-b[1]);
+LOADED.forEach(d=>{RAW[d[0]].push(...d[2]);});
+const MISSING=$$('script[data-set]').length-LOADED.length;
+const G=RAW.grammar,R=RAW.reading,L=RAW.listening;
+const setsOf=a=>[...new Set(a.map(x=>x.set))].sort((x,y)=>x-y);
+const QMAP={},PMAP={};
+G.forEach(q=>{q.sec='g';QMAP[q.id]=q;});
+[[R,'r'],[L,'l']].forEach(a=>a[0].forEach(p=>{PMAP[p.id]=p;p.sec=a[1];p.qs.forEach((q,i)=>{q.id=p.id+'#'+(i+1);q.sec=a[1];q.pid=p.id;QMAP[q.id]=q;});}));
+const IDS={g:G.map(q=>q.id),l:[].concat(...L.map(p=>p.qs.map(q=>q.id))),r:[].concat(...R.map(p=>p.qs.map(q=>q.id)))};
+const SECN={g:'문법',l:'청취',r:'독해'};
+const GT={tense:'시제',subj:'가정법',verbal:'준동사',modal:'조동사',should:'should 생략',conn:'연결어',rel:'관계사'};
+const GPER={tense:6,subj:6,verbal:6,modal:2,should:2,conn:2,rel:2};
+const SUBN={present_prog:'현재진행',past_prog:'과거진행',future_prog:'미래진행',present_perf_prog:'현재완료진행',past_perf_prog:'과거완료진행',future_perf_prog:'미래완료진행',past:'가정법 과거',past_perf:'가정법 과거완료',gerund:'동명사',to_inf:'to부정사'};
+const KIND={biography:'인물 전기',article:'잡지 기사',encyclopedia:'백과사전',letter:'비즈니스 편지',conversation:'대화',talk:'담화'};
+const LPART={1:'개인 경험 대화',2:'소개·발표 담화',3:'장단점 비교 대화',4:'과정·요령 설명'};
+const EXAMS=[['598','2027-01-10'],['599','2027-01-24'],['600','2027-02-14'],['601','2027-02-28'],['602','2027-03-14'],['603','2027-03-28'],['604','2027-04-11'],['605','2027-04-25'],['606','2027-05-09'],['607','2027-05-23']];
+const AB=['a','b','c','d'];
+
+/* ---------- 저장 ---------- */
+const KEY='gtelp_study_v1';
+const DEF={examDate:'',hist:{},wrong:{},mocks:[],rate:1,showQ:false,gN:'10',cur:null};
+let S=(function(){try{return Object.assign({},DEF,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){return Object.assign({},DEF);}})();
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
+function record(id,ok){const h=S.hist[id]||(S.hist[id]={n:0,ok:0});h.n++;if(ok)h.ok++;h.last=ok?1:0;h.t=Date.now();if(ok)delete S.wrong[id];else S.wrong[id]=1;}
+function statOf(ids){let n=0,ok=0;ids.forEach(id=>{const h=S.hist[id];if(h){n++;if(h.last)ok++;}});return{n:n,ok:ok,total:ids.length,pct:n?Math.round(ok/n*100):null};}
+const pct=(a,b)=>b?Math.round(a/b*100):0;
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));const t=a[i];a[i]=a[j];a[j]=t;}return a;}
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2600);}
+function verdict(sum){const avg=(sum/3).toFixed(1);
+  if(sum>=195)return['pass','합계 '+sum+'점, 평균 '+avg+'점 — 65점 기준을 넘습니다.'];
+  if(sum>=193)return['edge','합계 '+sum+'점, 평균 '+avg+'점 — 소수점 처리 방식에 따라 갈릴 수 있는 점수입니다. 합계 195점 이상을 목표로 잡으세요.'];
+  return['fail','합계 '+sum+'점, 평균 '+avg+'점 — 195점까지 '+(195-sum)+'점 남았습니다.'];}
+
+/* ---------- 화면 전환 ---------- */
+const stack=[];let tick=null,homeJump=false;
+const cur=()=>stack[stack.length-1];
+function cleanup(){stopTTS();clearInterval(tick);tick=null;$('#timer').textContent='';$('#timer').classList.remove('over');}
+function go(name,p,replace){cleanup();if(replace)stack[stack.length-1]={name:name,p:p||{}};else{stack.push({name:name,p:p||{}});if(stack.length>1)history.pushState({n:stack.length},'');}render();window.scrollTo(0,0);}
+function render(){const c=cur();const v=VIEWS[c.name](c.p);$('#ttl').textContent=v.title;$('#back').hidden=stack.length<2;const m=$('#app');m.className=v.wide?'wide':'';m.innerHTML=v.html;if(v.after)v.after();}
+function renderKeep(){const y=window.scrollY;render();window.scrollTo(0,y);}
+function needGuard(c){return c.name==='session'&&!c.p.graded&&!c.p.mock&&Object.keys(c.p.answers).length>0;}
+window.addEventListener('popstate',function(){
+  if(homeJump){homeJump=false;cleanup();stack.length=1;render();window.scrollTo(0,0);return;}
+  if(stack.length<=1)return;
+  if(needGuard(cur())&&!confirm('채점 전입니다. 나가면 고른 답이 사라집니다. 나갈까요?')){history.pushState({n:stack.length},'');return;}
+  cleanup();stack.pop();render();
+});
+$('#back').addEventListener('click',()=>history.back());
+function goHome(){if(stack.length>1){homeJump=true;history.go(-(stack.length-1));}else{render();window.scrollTo(0,0);}}
+
+/* ---------- 음성 ---------- */
+const TTS={ok:('speechSynthesis' in window),F:null,M:null,token:0,keep:null};
+function loadVoices(){if(!TTS.ok)return;const all=speechSynthesis.getVoices().filter(v=>/^en[-_]/i.test(v.lang));if(!all.length)return;
+  const us=all.filter(v=>/en[-_]US/i.test(v.lang));const pool=us.length?us:all;
+  const fem=/zira|aria|jenny|samantha|female|michelle|ava|allison|susan|emma|libby|sonia|karen|moira|tessa|google us english/i;
+  const mal=/david|mark|guy|\bmale|alex|daniel|tom|fred|ryan|christopher|eric|george|aaron|arthur|reed|rocko|eddy/i;
+  TTS.F=pool.find(v=>fem.test(v.name))||all.find(v=>fem.test(v.name))||null;
+  TTS.M=pool.find(v=>mal.test(v.name))||all.find(v=>mal.test(v.name))||null;
+  if(!TTS.F&&!TTS.M)TTS.F=pool[0];}
+if(TTS.ok){loadVoices();try{speechSynthesis.addEventListener('voiceschanged',loadVoices);}catch(e){speechSynthesis.onvoiceschanged=loadVoices;}}
+function splitSent(t){const m=String(t).match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g);return(m||[t]).map(x=>x.trim()).filter(Boolean);}
+function stopTTS(){TTS.token++;clearTimeout(TTS.wait);if(TTS.ok){try{speechSynthesis.cancel();}catch(e){}}}
+function speakSeq(items,onStep,onDone){
+  if(!TTS.ok){toast('이 브라우저는 음성 읽기를 지원하지 않습니다. 크롬·엣지·사파리에서 열어 주세요.');return false;}
+  stopTTS();loadVoices();const tk=TTS.token;let i=0;TTS.fails=0;
+  const giveUp=function(){stopTTS();const m='이 브라우저에서 영어 음성을 재생하지 못했습니다. 크롬·엣지·사파리에서 열어 보세요.';toast(m);const e=$('#lst');if(e)e.textContent=m+' 급하면 아래 「스크립트 글로 보기」를 쓰세요.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));};
+  const next=function(){if(tk!==TTS.token)return;if(i>=items.length){if(onDone)onDone();return;}
+    const it=items[i++];if(onStep)onStep(it);
+    if(it.pause){TTS.wait=setTimeout(next,it.pause/(S.rate||1));return;}
+    const parts=splitSent(it.t);let j=0;
+    const say=function(){if(tk!==TTS.token)return;if(j>=parts.length){TTS.wait=setTimeout(next,320);return;}
+      const txt=parts[j++];const u=new SpeechSynthesisUtterance(txt);const two=TTS.F&&TTS.M&&!TTS.plain;
+      const v=it.who==='M'?(TTS.M||TTS.F):(TTS.F||TTS.M);
+      if(v&&!TTS.plain){u.voice=v;u.lang=v.lang;}else u.lang='en-US';
+      u.rate=S.rate||1;u.pitch=it.who==='N'?1:(two?1:(it.who==='M'?0.7:1.25));
+      const t0=Date.now();
+      const fail=function(){if(++TTS.fails>=2){giveUp();return;}TTS.plain=true;j--;say();};
+      u.onend=function(){if(tk!==TTS.token)return;if(txt.length>12&&Date.now()-t0<60){fail();return;}say();};
+      u.onerror=function(e){if(tk!==TTS.token)return;if(e&&(e.error==='interrupted'||e.error==='canceled'))return;fail();};
+      TTS.keep=u;speechSynthesis.speak(u);};
+    say();};
+  TTS.wait=setTimeout(next,80);return true;}
+
+/* ---------- 문제 한 개 ---------- */
+function gText(q,graded){let t=esc(q.q);
+  if(graded){if(q.clue){const c=esc(q.clue);const k=t.indexOf(c);if(k>=0)t=t.slice(0,k)+'<mark>'+c+'</mark>'+t.slice(k+c.length);}
+    return t.replace('________','<b class="fill">'+esc(q.c[q.a])+'</b>');}
+  return t.replace('________','<span class="blank"></span>');}
+function qHTML(q,o){
+  let text;
+  if(q.sec==='g')text=gText(q,o.graded);
+  else if(o.hideQ)text='<span class="muted">질문은 음성으로만 나옵니다. 보기만 보고 고르세요.</span>';
+  else text=esc(q.q).replace('________','<span class="blank"></span>');
+  const ch=q.c.map(function(c,i){let cls='';if(o.graded){if(i===q.a)cls='ok';else if(i===o.picked)cls='no';}else if(i===o.picked)cls='on';
+    return '<button class="'+cls+'" data-act="pick" data-id="'+q.id+'" data-i="'+i+'"'+(o.graded?' disabled':'')+'><i>'+AB[i]+'</i><span>'+esc(c)+'</span></button>';}).join('');
+  let ex='';
+  if(o.graded){const ok=o.picked===q.a;let tag='';
+    if(q.sec==='g')tag=' · '+GT[q.type]+(SUBN[q.sub]?' ('+SUBN[q.sub]+')':'');
+    let ev='';
+    if(q.sec==='r'&&q.para)ev='<button class="lnk" data-act="evi" data-t="pa-'+q.para+'">근거: '+q.para+'문단 보기</button>';
+    if(q.sec==='l'&&q.line)ev='<button class="lnk" data-act="evi" data-t="ln-'+q.line+'">근거: '+q.line+'번째 줄 보기</button>';
+    ex='<div class="ex '+(ok?'good':'bad')+'"><div class="exh">'+(ok?'정답':(o.picked==null?'안 풂':'오답'))+' · 답 ('+AB[q.a]+')'+tag+'</div><p>'+esc(q.ex)+'</p>'+(q.ko?'<p class="ko">'+esc(q.ko)+'</p>':'')+ev+'</div>';}
+  return '<section class="q"><div class="qh">'+(o.num?'<span class="n">'+o.num+'.</span>':'')+'<div>'+text+'</div></div><div class="ch">'+ch+'</div>'+ex+'</section>';}
+
+/* ---------- 세션(세트·지문·모의고사) ---------- */
+function mkSession(o){return Object.assign({title:'',steps:[],answers:{},graded:false,i:0,tm:{},mock:0,reveal:{}},o);}
+function stepQs(st){return st.kind==='g'?st.ids.map(id=>QMAP[id]):PMAP[st.pid].qs;}
+function sessQs(s){return[].concat(...s.steps.map(stepQs));}
+function numMap(s){const m={};sessQs(s).forEach((q,i)=>{m[q.id]=i+1;});return m;}
+function scoreOf(s){const r={g:[0,0],l:[0,0],r:[0,0],types:{}};sessQs(s).forEach(function(q){const ok=s.answers[q.id]===q.a;r[q.sec][1]++;if(ok)r[q.sec][0]++;if(q.sec==='g'){const t=r.types[q.type]||(r.types[q.type]=[0,0]);t[1]++;if(ok)t[0]++;}});return r;}
+function mkSingle(p){const r=p.sec==='r';return mkSession({title:(r?'독해':'청취')+' '+p.set+'세트 · Part '+p.part,steps:[{kind:p.sec,pid:p.id,label:'Part '+p.part,timer:r?{key:'r',sec:600}:null}]});}
+function mkGSet(n){return mkSession({title:'문법 실전 '+n+'세트',steps:[{kind:'g',ids:G.filter(q=>q.set===n).map(q=>q.id),label:'문법',timer:{key:'g',sec:1200}}]});}
+function mkMock(n){const st=[{kind:'g',ids:G.filter(q=>q.set===n).map(q=>q.id),label:'문법',timer:{key:'g',sec:1200}}];
+  L.filter(p=>p.set===n).forEach(p=>st.push({kind:'l',pid:p.id,label:'청취 '+p.part}));
+  R.filter(p=>p.set===n).forEach(p=>st.push({kind:'r',pid:p.id,label:'독해 '+p.part,timer:{key:'r',sec:2400}}));
+  return mkSession({title:'모의고사 '+n+'회',steps:st,mock:n});}
+function keepMock(s){if(s.mock&&!s.graded){s.savedAt=Date.now();S.cur=s;save();}}
+function typeTable(sc){const ks=Object.keys(GT).filter(k=>sc.types[k]);if(!ks.length)return'';
+  return '<table class="tb"><tr><th>문법 유형</th><th>맞음</th><th>정답률</th></tr>'+ks.map(k=>'<tr><td>'+GT[k]+'</td><td>'+sc.types[k][0]+' / '+sc.types[k][1]+'</td><td>'+pct(sc.types[k][0],sc.types[k][1])+'%</td></tr>').join('')+'</table>';}
+function summaryHTML(s){const sc=scoreOf(s);const secs=['g','l','r'].filter(k=>sc[k][1]);let h='<div class="card sum">';
+  if(s.mock){const pts=secs.map(k=>pct(sc[k][0],sc[k][1]));const sum=pts.reduce((a,b)=>a+b,0);const v=verdict(sum);
+    h+='<div class="big '+v[0]+'">'+(sum/3).toFixed(1)+'<small> 점 (세 영역 평균)</small></div><p class="vd '+v[0]+'">'+v[1]+'</p>';
+    h+='<table class="tb"><tr><th>영역</th><th>맞음</th><th>점수</th></tr>'+secs.map((k,i)=>'<tr><td>'+SECN[k]+'</td><td>'+sc[k][0]+' / '+sc[k][1]+'</td><td>'+pts[i]+'</td></tr>').join('')+'<tr><td><b>합계</b></td><td></td><td><b>'+sum+' / 300</b></td></tr></table>';
+  }else{const k=secs[0];h+='<div class="big">'+sc[k][0]+'<small> / '+sc[k][1]+' 정답</small></div>';
+    if(sc[k][1]>=26)h+='<p>영역 점수로 치면 <b>'+pct(sc[k][0],sc[k][1])+'점</b>입니다.</p>';}
+  return h+typeTable(sc)+'</div>';}
+function readHTML(p,s,nums){const g=s.graded;
+  const paras=p.paras.map(function(t,i){const h=esc(t).replace(/\[\[(.+?)\]\]/g,'<span class="vw">$1</span>');
+    return '<p class="para" id="pa-'+(i+1)+'"><span class="pn">'+(i+1)+'</span>'+h+'</p>'+(g&&p.paras_ko?'<p class="pko" hidden>'+esc(p.paras_ko[i])+'</p>':'');}).join('');
+  const qs=p.qs.map(q=>qHTML(q,{num:nums[q.id],picked:s.answers[q.id],graded:g})).join('');
+  return '<div class="rd" data-tab="pass"><div class="tabs"><button class="on" data-act="tab" data-t="pass">지문</button><button data-act="tab" data-t="qs">문제 '+p.qs.length+'개</button></div>'+
+    '<article class="pass"><div class="kind">Part '+p.part+' · '+(KIND[p.kind]||'')+'</div><h2>'+esc(p.title)+'</h2>'+(g?'<button class="lnk" data-act="ko">문단별 해석 보기 / 숨기기</button>':'')+paras+'</article><div class="qs">'+qs+'</div></div>';}
+function listenHTML(p,s,nums){const g=s.graded,show=g||s.reveal[p.id];
+  const rates=[0.8,0.9,1,1.1].map(r=>'<option value="'+r+'"'+(+S.rate===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
+  let h='<div class="player"><div class="kind">Part '+p.part+' · '+LPART[p.part]+'</div><h2>'+esc(p.title_ko)+'</h2>'+
+    '<div class="pbtn"><button class="pri" data-act="play" data-m="full" data-pid="'+p.id+'">▶ 실전처럼 듣기</button><button data-act="play" data-m="body" data-pid="'+p.id+'">지문만 듣기</button><button data-act="stop">■ 정지</button></div>'+
+    '<div class="prow"><label>속도 <select data-chg="rate">'+rates+'</select></label>'+(g?'':'<label><input type="checkbox" data-chg="showq"'+(S.showQ?' checked':'')+'> 질문 글 보기</label>')+'</div>'+
+    '<div class="lst" id="lst">실전처럼 듣기: 질문 → 지문 → 질문 순서로 들려줍니다.</div>'+
+    (show?'':'<button class="lnk" data-act="reveal" data-pid="'+p.id+'">소리가 안 나오면: 스크립트 글로 보기</button>')+'</div>';
+  if(show){h+='<div class="script">'+p.lines.map(function(ln,i){const nm=ln.s==='N'?'':'<b>'+esc((p.speakers&&p.speakers[ln.s])||ln.s)+'</b>';
+      return '<button class="ln" id="ln-'+(i+1)+'" data-act="line" data-pid="'+p.id+'" data-n="'+i+'">'+nm+esc(ln.t)+(g&&p.lines_ko?'<small>'+esc(p.lines_ko[i])+'</small>':'')+'</button>';}).join('')+'</div>';}
+  h+=p.qs.map(q=>qHTML(q,{num:nums[q.id],picked:s.answers[q.id],graded:g,hideQ:!g&&!S.showQ})).join('');
+  return h;}
+function timerFor(s,st){const el=$('#timer');clearInterval(tick);tick=null;el.textContent='';el.classList.remove('over');
+  if(s.graded||!st.timer)return;const k=st.timer.key;if(!s.tm[k]){s.tm[k]=Date.now()+st.timer.sec*1000;keepMock(s);}
+  const upd=function(){let d=Math.round((s.tm[k]-Date.now())/1000);const over=d<0;d=Math.abs(d);el.classList.toggle('over',over);el.textContent=(over?'초과 +':'')+Math.floor(d/60)+':'+String(d%60).padStart(2,'0');};
+  upd();tick=setInterval(upd,500);}
+function countHTML(s){const qs=sessQs(s);return qs.filter(q=>s.answers[q.id]!=null).length+' / '+qs.length+' 답함';}
+
+/* ---------- 화면들 ---------- */
+const VIEWS={};
+function fmtD(d){return (d.getMonth()+1)+'월 '+d.getDate()+'일('+'일월화수목금토'[d.getDay()]+')';}
+VIEWS.home=function(){
+  let dd='';
+  if(S.examDate){const d=new Date(S.examDate+'T00:00:00');const t=new Date();t.setHours(0,0,0,0);const n=Math.round((d-t)/864e5);const res=new Date(d.getTime()+5*864e5);
+    dd='<div class="dd"><strong>'+(n>0?'D-'+n:(n===0?'D-DAY':'D+'+(-n)))+'</strong><span>'+fmtD(d)+' 시험 · 성적 발표 '+fmtD(res)+' 예정</span></div>';}
+  const known=EXAMS.some(e=>e[1]===S.examDate);
+  const opts='<option value="">시험일 고르기</option>'+EXAMS.map(e=>{const d=new Date(e[1]+'T00:00:00');return '<option value="'+e[1]+'"'+(S.examDate===e[1]?' selected':'')+'>'+e[0]+'회 · '+fmtD(d)+'</option>';}).join('')+'<option value="x"'+(S.examDate&&!known?' selected':'')+'>직접 입력</option>';
+  const st={g:statOf(IDS.g),l:statOf(IDS.l),r:statOf(IDS.r)};
+  const rows=['g','l','r'].map(k=>'<div class="srow"><b>'+SECN[k]+'</b><div class="meter"><i style="width:'+(st[k].pct||0)+'%"></i></div><em>'+(st[k].pct==null?'아직 없음':st[k].pct+'% · '+st[k].n+'/'+st[k].total)+'</em></div>').join('');
+  let est='<p class="small muted">세 영역을 모두 풀어 보면 예상 평균이 나옵니다. 정답률은 문제마다 마지막으로 푼 결과로 셉니다.</p>';
+  if(st.g.n&&st.l.n&&st.r.n){const sum=st.g.pct+st.l.pct+st.r.pct;const v=verdict(sum);est='<p class="vd '+v[0]+'"><b>지금 정답률 기준</b> '+v[1]+'</p>';}
+  const wn=Object.keys(S.wrong).filter(id=>QMAP[id]).length;
+  const curBtn=S.cur?'<button class="row" data-act="resume"><div class="nm"><b>풀던 '+esc(S.cur.title)+' 이어서 풀기</b><span>'+countHTML(S.cur)+'</span></div><div class="st">이어서 →</div></button>':'';
+  const miss=MISSING>0?'<div class="card"><b>문제 파일 '+MISSING+'개를 불러오지 못했습니다.</b><p class="small muted">인터넷 연결을 확인하고 새로고침해 주세요. 파일로 열었다면 폴더째 받아서 열어야 합니다.</p><button class="btn" style="margin-top:8px" data-act="reload">새로고침</button></div>':'';
+  return{title:'영어 Level 2 · 65점 연습장',html:miss+
+    '<div class="card">'+dd+'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:'+(dd?'10':'0')+'px"><select data-chg="exam" aria-label="시험일">'+opts+'</select>'+(S.examDate&&!known||S.examX?'<input type="date" data-chg="examd" value="'+esc(S.examDate)+'" aria-label="시험 날짜">':'')+'</div></div>'+
+    '<div class="card"><h2>내 정답률</h2>'+rows+est+'</div>'+curBtn+
+    '<div class="grid">'+
+      '<button class="tile hot" data-act="nav" data-v="gmenu"><b>문법</b><span>문제 '+G.length+'개 · 실전 세트 '+setsOf(G).length+'개</span></button>'+
+      '<button class="tile" data-act="nav" data-v="sheet"><b>문법 공식 정리</b><span>유형 7가지 단서·함정</span></button>'+
+      '<button class="tile" data-act="nav" data-v="rlist"><b>독해</b><span>지문 '+R.length+'개 · 문제 '+IDS.r.length+'개</span></button>'+
+      '<button class="tile" data-act="nav" data-v="llist"><b>청취</b><span>스크립트 '+L.length+'개 · 음성 읽기</span></button>'+
+      '<button class="tile" data-act="nav" data-v="mocks"><b>모의고사</b><span>'+mockSets().length+'회분 · 회당 80문항</span></button>'+
+      '<button class="tile" data-act="nav" data-v="wrong"><b>오답 노트</b><span>'+(wn?wn+'문제 남음':'틀린 문제가 모입니다')+'</span></button>'+
+      '<button class="tile" data-act="nav" data-v="calc"><b>점수 계산기</b><span>몇 개 맞으면 65점?</span></button>'+
+    '</div>'+
+    '<div class="note">여기 문제는 실제 기출이 아니라 같은 형식·유형으로 새로 쓴 연습 문제입니다. 실제 시험과 난이도·점수가 다를 수 있으니, 시험 주관 기관 사이트의 공식 샘플 테스트도 꼭 풀어 보세요.</div>'+
+    '<p class="small muted" style="text-align:center">기록은 이 브라우저에만 저장됩니다. <button class="lnk" data-act="reset">기록 모두 지우기</button></p>'};};
+
+VIEWS.gmenu=function(){
+  const nsel='<select data-chg="gn" aria-label="문제 수">'+[['10','10문제'],['20','20문제'],['all','전부']].map(o=>'<option value="'+o[0]+'"'+(S.gN===o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>';
+  const types=Object.keys(GT).map(function(k){const ids=G.filter(q=>q.type===k).map(q=>q.id);const s=statOf(ids);
+    return '<button class="row" data-act="gtype" data-k="'+k+'"><div class="nm"><b>'+GT[k]+'</b><span>실전 26문항 중 '+GPER[k]+'문항 · 문제 '+ids.length+'개</span><div class="meter'+(s.pct!=null&&s.pct<70?' no':' ok')+'"><i style="width:'+(s.pct||0)+'%"></i></div></div><div class="st">'+(s.pct==null?'안 풂':s.pct+'%<br>'+s.n+'/'+s.total)+'</div></button>';}).join('');
+  const sets=setsOf(G).map(function(n){const s=statOf(G.filter(q=>q.set===n).map(q=>q.id));
+    return '<button class="row" data-act="gset" data-n="'+n+'"><div class="nm"><b>실전 '+n+'세트</b><span>26문항 · 20분 · 끝나고 한꺼번에 채점</span></div><div class="st">'+(s.n?s.ok+' / '+s.n+' 맞음':'안 풂')+'</div></button>';}).join('');
+  return{title:'문법',html:
+    '<div class="card"><h2>유형별 연습</h2><p class="small muted">고르자마자 정답과 해설이 나옵니다. 안 푼 문제와 틀린 문제가 먼저 나옵니다.</p><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><span class="small">한 번에</span>'+nsel+'<button class="btn" data-act="gtype" data-k="">전 유형 섞어서 풀기</button></div></div>'+types+
+    '<h3>실전 세트</h3>'+sets+
+    '<button class="row" data-act="nav" data-v="sheet"><div class="nm"><b>문법 공식 정리 보기</b><span>유형 7가지의 단서와 함정</span></div><div class="st">→</div></button>'};};
+
+VIEWS.gquiz=function(p){
+  if(p.i>=p.ids.length){
+    const tot=p.ids.length;const by={};p.ids.forEach(function(id){const q=QMAP[id];const t=by[q.type]||(by[q.type]=[0,0]);t[1]++;if(p.res[id])t[0]++;});
+    return{title:p.title,html:'<div class="card sum"><div class="big">'+p.ok+'<small> / '+tot+' 정답</small></div>'+typeTable({types:by})+'</div>'+
+      (p.wrongIds.length?'<button class="pri" style="width:100%;margin-bottom:8px" data-act="gwrong">틀린 '+p.wrongIds.length+'문제 다시 풀기</button>':'')+
+      '<button class="btn" style="width:100%;margin-bottom:8px" data-act="gmore">같은 조건으로 더 풀기</button><button class="btn" style="width:100%" data-act="back">돌아가기</button>'};}
+  const q=QMAP[p.ids[p.i]],graded=p.picked!=null;
+  return{title:p.title,html:'<div class="prog"><i style="width:'+Math.round(p.i/p.ids.length*100)+'%"></i></div><div class="cntline"><span>'+(p.i+1)+' / '+p.ids.length+'</span><span>맞음 '+p.ok+'</span></div>'+
+    qHTML(q,{picked:p.picked,graded:graded})+(graded?'<div class="bar"><div class="barin"><span class="cnt"><span class="kbd">키보드: Enter</span></span><button class="pri" data-act="gnext">'+(p.i+1<p.ids.length?'다음 문제 →':'결과 보기')+'</button></div></div>':'<p class="hint kbd">키보드로도 고를 수 있습니다: 1·2·3·4 또는 a·b·c·d</p>')};};
+
+/* 지문·스크립트 목록을 세트별로 묶는다 */
+function passList(arr,kind){
+  return setsOf(arr).map(n=>'<h3>'+n+'세트</h3>'+arr.filter(p=>p.set===n).map(function(p){const s=statOf(p.qs.map(q=>q.id));
+    return '<button class="row" data-act="open" data-pid="'+p.id+'"><div class="nm"><b>Part '+p.part+' · '+esc(p.title_ko||p.title)+'</b><span>'+kind(p)+' · '+p.qs.length+'문항</span></div><div class="st">'+(s.n?s.ok+' / '+s.n:'안 풂')+'</div></button>';}).join('')).join('');}
+VIEWS.rlist=function(){
+  return{title:'독해',html:'<div class="card"><p class="small muted">실전은 지문 4개(전기 · 기사 · 백과사전 · 편지)에 7문항씩, 40분입니다. 지문 하나에 10분을 넘기지 않는 연습을 하세요. 마지막 두 문항은 늘 어휘(동의어) 문제입니다.</p></div>'+
+    passList(R,p=>KIND[p.kind]||'')};};
+VIEWS.llist=function(){
+  return{title:'청취',html:'<div class="card"><p class="small muted">브라우저의 영어 음성으로 스크립트를 읽어 줍니다(녹음 파일이 아니라 실제 시험 성우와 다릅니다). 실전처럼 질문 글은 숨겨 두었고, 보기만 보고 풉니다. 채점하면 스크립트와 해석이 나옵니다.</p></div>'+
+    passList(L,p=>LPART[p.part])};};
+function mockSets(){return setsOf(R).filter(n=>L.some(p=>p.set===n)&&G.some(q=>q.set===n));}
+VIEWS.mocks=function(){
+  const sets=mockSets();
+  return{title:'모의고사',html:'<div class="card"><p>실전과 같은 순서로 풉니다: <b>문법 26문항(20분) → 청취 26문항(약 30분) → 독해 28문항(40분)</b>. 다 풀고 제출하면 영역별 점수와 평균이 나옵니다.</p><p class="small muted">시간이 지나도 강제로 넘기지는 않고, 넘긴 시간만 빨갛게 보여 줍니다. 풀던 내용은 저장되어 나중에 이어서 풀 수 있습니다.</p></div>'+
+    (S.cur?'<button class="row" data-act="resume"><div class="nm"><b>풀던 '+esc(S.cur.title)+' 이어서 풀기</b><span>'+countHTML(S.cur)+'</span></div><div class="st">이어서 →</div></button>':'')+
+    sets.map(function(n){const last=S.mocks.filter(m=>m.set===n).slice(-1)[0];let st='안 풂';if(last){const sum=pct(last.g[0],last.g[1])+pct(last.l[0],last.l[1])+pct(last.r[0],last.r[1]);st='지난번 평균 '+(sum/3).toFixed(1);}
+      return '<button class="row" data-act="mock" data-n="'+n+'"><div class="nm"><b>모의고사 '+n+'회</b><span>80문항 · 약 90분</span></div><div class="st">'+st+'</div></button>';}).join('')+
+    (S.mocks.length?'<h3>지난 기록</h3><table class="tb"><tr><th>날짜</th><th>문법</th><th>청취</th><th>독해</th><th>평균</th></tr>'+S.mocks.slice().reverse().map(function(m){const a=pct(m.g[0],m.g[1]),b=pct(m.l[0],m.l[1]),c=pct(m.r[0],m.r[1]);const d=new Date(m.t);return '<tr><td>'+(d.getMonth()+1)+'/'+d.getDate()+' · '+m.set+'회</td><td>'+a+'</td><td>'+b+'</td><td>'+c+'</td><td><b>'+((a+b+c)/3).toFixed(1)+'</b></td></tr>';}).join('')+'</table>':'')};};
+
+VIEWS.session=function(s){
+  const st=s.steps[s.i],nums=numMap(s),multi=s.steps.length>1;let h='';
+  if(s.graded&&!multi)h+=summaryHTML(s);
+  if(multi)h+='<div class="stepbar">'+s.steps.map(function(x,i){const qs=stepQs(x);const done=qs.every(q=>s.answers[q.id]!=null);return '<button class="'+(i===s.i?'on':(done?'done':''))+'" data-act="step" data-i="'+i+'">'+esc(x.label)+'</button>';}).join('')+'</div>';
+  if(st.kind==='g'){if(!s.graded)h+='<p class="hint">빈칸에 알맞은 것을 고르세요. 채점은 끝에서 한꺼번에 합니다.</p>';h+=st.ids.map(id=>qHTML(QMAP[id],{num:nums[id],picked:s.answers[id],graded:s.graded})).join('');}
+  else if(st.kind==='r')h+=readHTML(PMAP[st.pid],s,nums);
+  else h+=listenHTML(PMAP[st.pid],s,nums);
+  const last=s.i===s.steps.length-1;let bar='<span class="cnt" id="cnt">'+(s.graded?'':countHTML(s))+'</span>';
+  if(multi&&s.i>0)bar+='<button data-act="step" data-i="'+(s.i-1)+'">← 이전</button>';
+  if(!last)bar+='<button class="pri" data-act="step" data-i="'+(s.i+1)+'">'+(s.graded?'다음':'다음: '+esc(s.steps[s.i+1].label))+' →</button>';
+  if(s.graded)bar+=multi?'<button'+(last?' class="pri"':'')+' data-act="toresult">결과로</button>':'<button data-act="retry">다시 풀기</button><button class="pri" data-act="back">목록으로</button>';
+  else if(last)bar+='<button class="pri" data-act="grade">'+(multi?'제출하고 채점':'채점하기')+'</button>';
+  h+='<div class="bar"><div class="barin">'+bar+'</div></div>';
+  return{title:s.title+(multi?' · '+st.label:''),wide:st.kind==='r',html:h,after:function(){timerFor(s,st);}};};
+VIEWS.result=function(s){
+  return{title:s.title+' 결과',html:summaryHTML(s)+'<button class="pri" style="width:100%;margin-bottom:8px" data-act="review">문제·해설 다시 보기</button><button class="btn" style="width:100%" data-act="home">홈으로</button><p class="small muted" style="margin-top:12px">틀린 문제는 오답 노트에 들어갔습니다. 청취는 실제 시험 음성이 아니라 브라우저 음성이라 체감 난이도가 다를 수 있습니다.</p>'};};
+
+VIEWS.wrong=function(){
+  const ids=Object.keys(S.wrong).filter(id=>QMAP[id]);
+  if(!ids.length)return{title:'오답 노트',html:'<div class="card"><p>틀린 문제가 없습니다. 문제를 풀다가 틀리면 여기에 모이고, 다시 풀어 맞히면 빠집니다.</p></div>'};
+  const g=ids.filter(id=>QMAP[id].sec==='g');const by={};g.forEach(id=>{const t=QMAP[id].type;by[t]=(by[t]||0)+1;});
+  const pm={};ids.filter(id=>QMAP[id].sec!=='g').forEach(id=>{const k=QMAP[id].pid;pm[k]=(pm[k]||0)+1;});
+  let h='';
+  if(g.length)h+='<div class="card"><h2>문법 '+g.length+'문제</h2><p class="small muted">'+Object.keys(by).map(k=>GT[k]+' '+by[k]).join(' · ')+'</p><button class="pri" style="width:100%;margin-top:8px" data-act="gwrongall">틀린 문법 문제 다시 풀기</button></div>';
+  ['r','l'].forEach(function(sec){const ps=Object.keys(pm).filter(k=>PMAP[k].sec===sec);if(!ps.length)return;h+='<h3>'+SECN[sec]+'</h3>'+ps.map(function(k){const p=PMAP[k];return '<button class="row" data-act="open" data-pid="'+k+'"><div class="nm"><b>'+p.set+'세트 Part '+p.part+' · '+esc(p.title_ko||p.title)+'</b><span>틀린 문제 '+pm[k]+'개 · 지문째 다시 풀기</span></div><div class="st">→</div></button>';}).join('');});
+  return{title:'오답 노트',html:h};};
+
+VIEWS.calc=function(p){if(p.g==null){p.g=24;p.l=9;p.r=19;}
+  const sl=(k,nm,max)=>'<div class="sl"><b>'+nm+'</b><input type="range" min="0" max="'+max+'" step="1" value="'+p[k]+'" data-chg="calc" data-k="'+k+'" aria-label="'+nm+' 맞은 개수"><output id="o-'+k+'"></output></div>';
+  return{title:'점수 계산기',html:'<div class="card"><p class="small muted">영역 점수 = 맞은 개수 ÷ 문항 수 × 100(반올림), 총점 = 세 영역 평균. 영역별 과락은 없습니다.</p>'+sl('g','문법',26)+sl('l','청취',26)+sl('r','독해',28)+'</div><div id="calcout"></div>',after:function(){calcOut(p);}};};
+function calcOut(p){const a=pct(p.g,26),b=pct(p.l,26),c=pct(p.r,28),sum=a+b+c,v=verdict(sum);
+  $('#o-g').textContent=p.g+'개 · '+a+'점';$('#o-l').textContent=p.l+'개 · '+b+'점';$('#o-r').textContent=p.r+'개 · '+c+'점';
+  let rows='';[26,25,24,23,22,21].forEach(function(g){let need=null;for(let r=0;r<=28;r++){if(pct(g,26)+b+pct(r,28)>=195){need=r;break;}}
+    rows+='<tr><td>문법 '+g+'개 ('+pct(g,26)+'점)</td><td>'+(need==null?'독해 만점이어도 부족':'독해 '+need+'개 ('+pct(need,28)+'점) 이상')+'</td></tr>';});
+  $('#calcout').innerHTML='<div class="card sum"><div class="big '+v[0]+'">'+(sum/3).toFixed(1)+'<small> 점 (평균)</small></div><p class="vd '+v[0]+'">'+v[1]+'</p></div>'+
+    '<div class="card"><h2>청취를 '+p.l+'개('+b+'점) 맞는다면</h2><p class="small muted">청취 26문항을 전부 찍으면 기댓값이 6~7개(23~27점)입니다. 위 청취 막대를 움직이면 표가 바뀝니다.</p><table class="tb"><tr><th>문법</th><th style="text-align:right">필요한 독해</th></tr>'+rows+'</table></div>';}
+
+const SHEET=[
+['시제','6문항','<div class="rule">보기 넷이 같은 동사의 시제만 다르면 → 진행형 여섯 가지 중 하나가 답. 시간 단서만 찾으면 됩니다.</div><table><tr><th>현재진행</th><td><code>am/is/are -ing</code><br>right now, now, at the moment, currently, at present, these days, nowadays</td></tr><tr><th>과거진행</th><td><code>was/were -ing</code><br>when + 과거동사, while, at that time, at + 과거 시각, last night</td></tr><tr><th>미래진행</th><td><code>will be -ing</code><br>when/if/until + 현재동사(뜻은 미래), tomorrow, next week, at this time tomorrow, starting next month</td></tr><tr><th>현재완료진행</th><td><code>has/have been -ing</code><br>since + 과거 시점, for + 기간 + now, lately, ever since</td></tr><tr><th>과거완료진행</th><td><code>had been -ing</code><br>before/when/until + 과거동사 <b>+ for 기간</b></td></tr><tr><th>미래완료진행</th><td><code>will have been -ing</code><br>by the time + 현재동사 <b>+ for 기간</b>, by + 미래 시점 + for 기간</td></tr></table><div class="egs">By the time the guests arrive, Mina <b>will have been cooking</b> for five hours.<small>손님들이 도착할 무렵이면 미나는 다섯 시간째 요리하고 있을 것이다. — by the time + 현재동사, for 기간</small></div><p><b>함정</b> · when / if / by the time / until 뒤에서는 미래 일도 현재시제로 씁니다. 그래서 "when he arrives"를 보고 현재로 고르면 틀립니다(주절은 미래). · <b>for + 기간</b>이 보이면 완료진행부터 의심하고, 기준 시점이 과거인지 미래인지로 had / will have 를 가릅니다. · 단순 완료(has studied)·단순 시제는 거의 답이 아닙니다.</p>'],
+['가정법','6문항','<div class="rule">if절 동사 모양만 봅니다. 과거 → would + 동사원형 / had p.p. → would have p.p.</div><table><tr><th>가정법 과거</th><td><code>If + 주어 + 과거동사(were), 주어 + would/could/might + 동사원형</code><br>지금 사실의 반대</td></tr><tr><th>가정법 과거완료</th><td><code>If + 주어 + had p.p., 주어 + would/could/might + have p.p.</code><br>지난 사실의 반대</td></tr><tr><th>도치</th><td><code>Had + 주어 + p.p. ~</code> = If 주어 had p.p. / <code>Were + 주어 ~</code> = If 주어 were<br>if가 없어도 문장이 Had·Were로 시작하면 가정법</td></tr></table><div class="egs">If the store <b>had opened</b> earlier, we <b>would have bought</b> the tickets in time.<small>가게가 더 일찍 열었다면 우리는 제때 표를 샀을 것이다.</small></div><div class="egs">If I <b>were</b> you, I <b>would take</b> the earlier train.<small>내가 너라면 더 이른 기차를 탈 것이다.</small></div><p><b>함정</b> · 빈칸이 if절이면 거꾸로 주절을 봅니다(would have p.p. → had p.p.). · will·현재시제 보기는 가정법의 답이 아닙니다. · 가정법 과거에서 be동사는 주어와 상관없이 were.</p>'],
+['준동사','6문항','<div class="rule">보기가 to V / V-ing / to have p.p. / having p.p. 이면 → 완료형 두 개는 지우고, 앞의 동사를 보고 to V 와 V-ing 중에 고릅니다.</div><table><tr><th>동명사만</th><td>enjoy, avoid, consider, finish, mind, keep, suggest, recommend, practice, risk, deny, admit, postpone, delay, dislike, involve, imagine, give up, put off, quit, resist, discuss, miss</td></tr><tr><th>to부정사만</th><td>want, decide, plan, hope, expect, need, agree, refuse, promise, manage, fail, tend, afford, intend, choose, learn, offer, wish, seem, pretend, prepare, hesitate</td></tr><tr><th>목적어 + to</th><td>allow, encourage, ask, advise, tell, require, enable, urge, persuade, remind, expect, want, force, invite, cause</td></tr><tr><th>그 밖의 자리</th><td>전치사 뒤 → -ing · 주어 자리 → -ing · "~하기 위해" → to · It is + 형용사 + to · 명사 + to (chance, effort, ability, way, plan, decision, time)</td></tr><tr><th>뜻이 갈리는 동사</th><td>remember / forget / regret + to(앞으로 할 일) vs -ing(이미 한 일) · stop + to(하려고 멈추다) vs -ing(그만두다) · try + to(애쓰다) vs -ing(시험 삼아 해 보다)</td></tr></table><div class="egs">The manager suggested <b>holding</b> the meeting online.<small>관리자는 회의를 온라인으로 열자고 제안했다. — suggest + -ing</small></div><p><b>함정</b> · advise / allow / recommend 는 목적어(사람)가 없으면 -ing, 있으면 to: allow <i>visitors</i> <b>to take</b> photos / allow <b>taking</b> photos.</p>'],
+['조동사','2문항','<div class="rule">문법이 아니라 뜻으로 고릅니다. 앞뒤 문장에서 의무·능력·추측·예정 중 무엇인지 찾으세요.</div><table><tr><th>must</th><td>~해야 한다(의무·규칙), ~임에 틀림없다(강한 확신)</td></tr><tr><th>should</th><td>~하는 것이 좋다(권고), ~일 것이다(당연한 예상)</td></tr><tr><th>can / could</th><td>~할 수 있다(능력·가능) / 과거의 능력, 약한 가능성</td></tr><tr><th>may / might</th><td>~일지도 모른다(약한 추측), ~해도 된다(허가)</td></tr><tr><th>will</th><td>~할 것이다(미래·의지)</td></tr><tr><th>would</th><td>~하곤 했다(과거 습관), 가정법의 결과</td></tr></table><p><b>단서</b> · 규칙·법·필수 조건 → must · 조언·권장 → should · 불확실(perhaps, not sure, depending on) → may/might · 능력·방법이 생김(with this tool, thanks to) → can</p>'],
+['should 생략','2문항','<div class="rule">제안·요구·주장·명령의 동사나 형용사 + that + 주어 + <u>동사원형</u>. 주어가 3인칭 단수여도 -s 를 붙이지 않습니다.</div><table><tr><th>동사</th><td>suggest, recommend, insist, demand, require, request, ask, urge, advise, propose, order, command</td></tr><tr><th>형용사</th><td>It is important / essential / vital / necessary / crucial / imperative / best / mandatory / advisable that ~</td></tr><tr><th>모양</th><td>긍정 <code>go</code> · 부정 <code>not go</code> · 수동 <code>be submitted</code></td></tr></table><div class="egs">The doctor recommended that he <b>get</b> more sleep.<small>의사는 그가 잠을 더 자야 한다고 권했다. — gets(×), will get(×)</small></div><p><b>함정</b> · 보기에 gets, got, will get, is getting 이 섞여 나오지만 답은 늘 원형입니다. · be동사는 그냥 <b>be</b>.</p>'],
+['연결어','2문항','<div class="rule">빈칸 앞뒤 문장의 관계(반대·결과·추가·예시)를 먼저 정하고 보기를 봅니다.</div><table><tr><th>반대·양보</th><td>however, nevertheless, nonetheless, on the other hand, in contrast / although, even though, while, whereas / despite, in spite of</td></tr><tr><th>원인·결과</th><td>therefore, thus, as a result, consequently / because, since / because of, due to</td></tr><tr><th>추가</th><td>moreover, furthermore, in addition, besides</td></tr><tr><th>예시·강조</th><td>for example, for instance / in fact, indeed</td></tr><tr><th>대안·조건</th><td>instead, otherwise(그렇지 않으면) / unless, if, in case, once, as soon as, until, so that(~하도록)</td></tr><tr><th>동시·유사</th><td>meanwhile / similarly, likewise</td></tr></table><p><b>함정</b> · 문장 맨 앞 + 쉼표 자리는 접속부사(However, …), 두 절을 잇는 자리는 접속사(although …), 명사 앞은 전치사(despite …). 보기 넷은 보통 같은 종류라 뜻으로만 갈립니다.</p>'],
+['관계사','2문항','<div class="rule">① 쉼표 뒤에는 that 을 못 씁니다. ② 선행사가 사람인지 사물인지 본 뒤 ③ 관계사 뒤 문장이 완전한지 봅니다.</div><table><tr><th>사람</th><td>who(주격) / whom(목적격) — 쉼표 없으면 that 도 가능</td></tr><tr><th>사물</th><td>which — 쉼표 없으면 that 도 가능</td></tr><tr><th>소유</th><td>whose + 명사</td></tr><tr><th>장소·시간</th><td>where / when + <b>완전한 문장</b>(주어·동사·목적어가 다 있음)</td></tr><tr><th>what</th><td>선행사가 없을 때만. 명사 뒤 빈칸에서는 늘 오답</td></tr></table><div class="egs">The library, <b>which was built in 1950</b>, will be renovated next year.<small>1950년에 지어진 그 도서관은 내년에 보수된다. — 쉼표 뒤라 that(×)</small></div><p><b>함정</b> · who / which / that 뒤에는 주어나 목적어가 빠진 문장, where / when 뒤에는 빠진 것이 없는 문장이 옵니다. 장소 명사 뒤라도 뒤 문장에 주어가 없으면 which 입니다.</p>']
+];
+VIEWS.sheet=function(){
+  return{title:'문법 공식 정리',html:'<div class="card"><p>문법은 26문항 중 24개(92점)를 목표로 잡습니다. 일곱 유형이 매번 같은 개수로 나오고, 유형마다 답을 정하는 단서가 정해져 있습니다.</p><p class="small muted">유형별 문항 수는 수험서들이 공통으로 정리한 최근 경향이고, 공식 발표 수치는 아닙니다.</p></div>'+
+    SHEET.map((x,i)=>'<details class="sh"'+(i===0?' open':'')+'><summary>'+x[0]+' <em>'+x[1]+'</em></summary><div class="in">'+x[2]+'</div></details>').join('')+
+    '<button class="pri" style="width:100%" data-act="nav" data-v="gmenu">문법 문제 풀러 가기</button>'};};
+
+/* ---------- 동작 ---------- */
+function gStart(k,ids){const pool=ids||(k?G.filter(q=>q.type===k):G).map(q=>q.id);const rank=id=>{const h=S.hist[id];return !h?0:(h.last?2:1);};
+  let sel=shuffle(pool.slice());if(!ids){sel.sort((a,b)=>rank(a)-rank(b));if(S.gN!=='all')sel=sel.slice(0,+S.gN);shuffle(sel);}
+  if(!sel.length){toast('풀 문제가 없습니다.');return null;}
+  return{ids:sel,i:0,picked:null,ok:0,wrongIds:[],res:{},title:ids?'틀린 문법 문제':(k?GT[k]+' 연습':'문법 섞어 풀기'),k:k||'',fromWrong:!!ids};}
+const ACT={
+  nav:b=>go(b.dataset.v,{}),
+  back:()=>history.back(),
+  home:()=>goHome(),
+  reset:function(){if(confirm('풀이 기록·오답 노트·모의고사 기록을 모두 지웁니다. 되돌릴 수 없습니다. 지울까요?')){S=Object.assign({},DEF,{hist:{},wrong:{},mocks:[]});save();render();toast('기록을 지웠습니다.');}},
+  gtype:function(b){const p=gStart(b.dataset.k);if(p)go('gquiz',p);},
+  gset:b=>go('session',mkGSet(+b.dataset.n)),
+  gnext:function(){const p=cur().p;p.i++;p.picked=null;render();window.scrollTo(0,0);},
+  gwrong:function(){const p=cur().p;const n=gStart('',p.wrongIds.slice());if(n)go('gquiz',n,true);},
+  gmore:function(){const p=cur().p;const n=p.fromWrong?gStart('',Object.keys(S.wrong).filter(id=>QMAP[id]&&QMAP[id].sec==='g')):gStart(p.k);if(n)go('gquiz',n,true);else history.back();},
+  gwrongall:function(){const n=gStart('',Object.keys(S.wrong).filter(id=>QMAP[id]&&QMAP[id].sec==='g'));if(n)go('gquiz',n);},
+  open:b=>go('session',mkSingle(PMAP[b.dataset.pid])),
+  reload:function(){location.reload();},
+  mock:function(b){if(S.cur&&!confirm('풀던 '+S.cur.title+' 기록이 있습니다. 지우고 새로 시작할까요?'))return;S.cur=null;save();go('session',mkMock(+b.dataset.n));},
+  resume:function(){const s=S.cur;if(!s)return;const d=Date.now()-(s.savedAt||Date.now());Object.keys(s.tm||{}).forEach(k=>{s.tm[k]+=d;});go('session',s);},
+  pick:function(b){const c=cur();
+    if(c.name==='gquiz'){const p=c.p;if(p.picked!=null)return;const q=QMAP[p.ids[p.i]];p.picked=+b.dataset.i;const ok=p.picked===q.a;p.res[q.id]=ok;record(q.id,ok);save();if(ok)p.ok++;else p.wrongIds.push(q.id);renderKeep();const e=$('.ex');if(e&&e.getBoundingClientRect().bottom>window.innerHeight-70)e.scrollIntoView({block:'center',behavior:'smooth'});return;}
+    if(c.name==='session'){const s=c.p;if(s.graded)return;s.answers[b.dataset.id]=+b.dataset.i;$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));const n=$('#cnt');if(n)n.textContent=countHTML(s);keepMock(s);}},
+  step:function(b){const s=cur().p;stopTTS();s.i=+b.dataset.i;keepMock(s);render();window.scrollTo(0,0);},
+  grade:function(){const s=cur().p;const qs=sessQs(s);const un=qs.filter(q=>s.answers[q.id]==null).length;if(un&&!confirm('안 푼 문제가 '+un+'개 있습니다. 그대로 채점할까요?'))return;
+    cleanup();s.graded=true;qs.forEach(q=>record(q.id,s.answers[q.id]===q.a));
+    if(s.mock){const sc=scoreOf(s);S.mocks.push({set:s.mock,t:Date.now(),g:sc.g,l:sc.l,r:sc.r});S.cur=null;save();s.i=0;go('result',s,true);}else{save();render();window.scrollTo(0,0);}},
+  toresult:()=>history.back(),
+  review:function(){const s=cur().p;s.i=0;go('session',s);},
+  retry:function(){const s=cur().p;go('session',mkSession({title:s.title,steps:JSON.parse(JSON.stringify(s.steps))}),true);},
+  tab:function(b){const rd=b.closest('.rd');rd.dataset.tab=b.dataset.t;$$('.tabs button',rd).forEach(x=>x.classList.toggle('on',x===b));window.scrollTo(0,0);},
+  ko:function(b){const ps=$$('.pko',b.closest('.pass'));const hide=ps.length&&!ps[0].hidden;ps.forEach(x=>{x.hidden=hide;});},
+  evi:function(b){const el=document.getElementById(b.dataset.t);if(!el)return;const rd=el.closest('.rd');if(rd&&rd.dataset.tab!=='pass'&&window.matchMedia('(max-width:979px)').matches){rd.dataset.tab='pass';$$('.tabs button',rd).forEach(x=>x.classList.toggle('on',x.dataset.t==='pass'));}
+    el.scrollIntoView({block:'center',behavior:'smooth'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');},
+  reveal:function(b){const s=cur().p;if(!confirm('스크립트를 글로 보면 듣기 연습이 되지 않습니다. 볼까요?'))return;s.reveal[b.dataset.pid]=1;renderKeep();},
+  stop:function(){stopTTS();const e=$('#lst');if(e)e.textContent='정지했습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));},
+  line:function(b){const p=PMAP[b.dataset.pid],ln=p.lines[+b.dataset.n];$$('.ln.cur').forEach(x=>x.classList.remove('cur'));b.classList.add('cur');speakSeq([{t:ln.t,who:ln.s==='N'?(p.voice||'F'):ln.s}],null,()=>b.classList.remove('cur'));},
+  play:function(b){const p=PMAP[b.dataset.pid],s=cur().p,nums=numMap(s),full=b.dataset.m==='full',items=[];
+    if(full){items.push({t:'Part '+p.part+'. First, listen to the questions.',who:'N',msg:'안내'});p.qs.forEach((q,i)=>items.push({t:'Number '+nums[q.id]+'. '+q.q,who:'N',msg:'질문 읽는 중 '+(i+1)+' / '+p.qs.length}));items.push({pause:900});}
+    p.lines.forEach((ln,i)=>items.push({t:ln.t,who:ln.s==='N'?(p.voice||'F'):ln.s,msg:'지문 재생 중 '+(i+1)+' / '+p.lines.length,ln:i+1}));
+    if(full){items.push({pause:900});items.push({t:'Now answer the questions.',who:'N',msg:'안내'});p.qs.forEach(function(q,i){items.push({t:'Number '+nums[q.id]+'. '+q.q,who:'N',msg:'질문 다시 읽는 중 '+(i+1)+' / '+p.qs.length+' — 답을 고르세요'});items.push({pause:6000});});}
+    speakSeq(items,function(it){const e=$('#lst');if(e&&it.msg)e.textContent=it.msg;$$('.ln.cur').forEach(x=>x.classList.remove('cur'));if(it.ln){const l=document.getElementById('ln-'+it.ln);if(l)l.classList.add('cur');}},
+      function(){const e=$('#lst');if(e)e.textContent='재생이 끝났습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));});}
+};
+const CHG={
+  rate:e=>{S.rate=+e.value;save();},
+  showq:e=>{S.showQ=e.checked;save();renderKeep();},
+  gn:e=>{S.gN=e.value;save();},
+  exam:function(e){if(e.value==='x'){S.examX=1;if(EXAMS.some(x=>x[1]===S.examDate))S.examDate='';}else{S.examX=0;S.examDate=e.value;}save();render();},
+  examd:function(e){S.examDate=e.value;save();render();},
+  calc:function(e){const p=cur().p;p[e.dataset.k]=+e.value;calcOut(p);}
+};
+const app=$('#app');
+app.addEventListener('click',function(e){const b=e.target.closest('[data-act]');if(!b||b.disabled)return;const f=ACT[b.dataset.act];if(f)f(b,e);});
+app.addEventListener('change',function(e){const k=e.target.dataset&&e.target.dataset.chg;if(k&&CHG[k])CHG[k](e.target);});
+app.addEventListener('input',function(e){if(e.target.dataset&&e.target.dataset.chg==='calc')CHG.calc(e.target);});
+document.addEventListener('keydown',function(e){const c=cur();if(!c||c.name!=='gquiz'||e.ctrlKey||e.metaKey||e.altKey)return;const p=c.p;if(p.i>=p.ids.length)return;
+  if(p.picked==null){const k=e.key.toLowerCase();const i='1234'.indexOf(k)>=0?'1234'.indexOf(k):'abcd'.indexOf(k);if(i>=0&&k.length===1){const b=$$('.ch button')[i];if(b){e.preventDefault();b.click();}}}
+  else if(e.key==='Enter'||e.key===' '||e.key==='ArrowRight'){e.preventDefault();ACT.gnext();}});
+if(S.cur){try{sessQs(S.cur).forEach(q=>{if(!q)throw 0;});}catch(e){S.cur=null;}}
+window.__gs={S:()=>S,stack:stack,G:G,R:R,L:L,QMAP:QMAP,TTS:TTS};
+go('home',{});
+})();
