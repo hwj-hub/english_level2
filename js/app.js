@@ -3,7 +3,7 @@
 const $=(s,r)=>(r||document).querySelector(s), $$=(s,r)=>[...(r||document).querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 /* data/*.js 가 window.EN2 에 [영역, 세트 번호, 문제들] 을 하나씩 넣어 둔다 */
-const RAW={grammar:[],reading:[],listening:[],voca:[]};
+const RAW={grammar:[],reading:[],listening:[],voca:[],theory:[]};
 const LOADED=(window.EN2||[]).slice().sort((a,b)=>a[1]-b[1]);
 LOADED.forEach(d=>{RAW[d[0]].push(...d[2]);});
 const MISSING=$$('script[data-set]').length-LOADED.length;
@@ -28,7 +28,7 @@ const POS={n:'명사',v:'동사',a:'형용사',ad:'부사',ph:'표현',pr:'전�
 
 /* ---------- 저장 ---------- */
 const KEY='gtelp_study_v1';
-const DEF={examDate:'',voc:{},hist:{},wrong:{},mocks:[],rate:1,showQ:false,gN:'10',cur:null};
+const DEF={th:null,thRate:1,thRep:false,examDate:'',voc:{},hist:{},wrong:{},mocks:[],rate:1,showQ:false,gN:'10',cur:null};
 let S=(function(){try{return Object.assign({},DEF,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){return Object.assign({},DEF);}})();
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
 function record(id,ok){const h=S.hist[id]||(S.hist[id]={n:0,ok:0});h.n++;if(ok)h.ok++;h.last=ok?1:0;h.t=Date.now();if(ok)delete S.wrong[id];else S.wrong[id]=1;}
@@ -44,7 +44,7 @@ function verdict(sum){const avg=(sum/3).toFixed(1);
 /* ---------- 화면 전환 ---------- */
 const stack=[];let tick=null,homeJump=false;
 const cur=()=>stack[stack.length-1];
-function cleanup(){stopTTS();clearInterval(tick);tick=null;$('#timer').textContent='';$('#timer').classList.remove('over');}
+function cleanup(){TH.on=false;stopTTS();clearInterval(tick);tick=null;$('#timer').textContent='';$('#timer').classList.remove('over');}
 function go(name,p,replace){cleanup();if(replace)stack[stack.length-1]={name:name,p:p||{}};else{stack.push({name:name,p:p||{}});if(stack.length>1)history.pushState({n:stack.length},'');}render();window.scrollTo(0,0);}
 function render(){const c=cur();const v=VIEWS[c.name](c.p);$('#ttl').textContent=v.title;$('#back').hidden=stack.length<2;const m=$('#app');m.className=v.wide?'wide':'';m.innerHTML=v.html;if(v.after)v.after();}
 function renderKeep(){const y=window.scrollY;render();window.scrollTo(0,y);}
@@ -59,8 +59,17 @@ $('#back').addEventListener('click',()=>history.back());
 function goHome(){if(stack.length>1){homeJump=true;history.go(-(stack.length-1));}else{render();window.scrollTo(0,0);}}
 
 /* ---------- 음성 ---------- */
-const TTS={ok:('speechSynthesis' in window),F:null,M:null,token:0,keep:null};
-function loadVoices(){if(!TTS.ok)return;const all=speechSynthesis.getVoices().filter(v=>/^en[-_]/i.test(v.lang));if(!all.length)return;
+const TTS={ok:('speechSynthesis' in window),F:null,M:null,K:null,bad:{},token:0,seq:0,keep:null};
+/* 재생하는 동안 화면이 저절로 꺼지지 않게 잡아 둔다(휴대폰은 화면이 꺼지면 음성이 멈출 수 있다) */
+const WL={want:false,busy:false,lock:null};
+function wake(on){WL.want=on;
+  if(on&&!WL.lock&&!WL.busy&&navigator.wakeLock&&!document.hidden){WL.busy=true;
+    navigator.wakeLock.request('screen').then(function(l){WL.busy=false;if(!WL.want){l.release();return;}WL.lock=l;l.addEventListener('release',function(){if(WL.lock===l)WL.lock=null;});},function(){WL.busy=false;});}
+  if(!on&&WL.lock){const l=WL.lock;WL.lock=null;l.release();}}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&WL.want)wake(true);});
+function loadVoices(){if(!TTS.ok)return;const vs=speechSynthesis.getVoices().filter(v=>!TTS.bad[v.voiceURI]);
+  const ko=vs.filter(v=>/^ko([-_]|$)/i.test(v.lang));TTS.K=ko.find(v=>/natural|sunhi|google|yuna|유나/i.test(v.name))||ko[0]||null;
+  const all=vs.filter(v=>/^en[-_]/i.test(v.lang));TTS.F=TTS.M=null;if(!all.length)return;
   const us=all.filter(v=>/en[-_]US/i.test(v.lang));const pool=us.length?us:all;
   const fem=/zira|aria|jenny|samantha|female|michelle|ava|allison|susan|emma|libby|sonia|karen|moira|tessa|google us english/i;
   const mal=/david|mark|guy|\bmale|alex|daniel|tom|fred|ryan|christopher|eric|george|aaron|arthur|reed|rocko|eddy/i;
@@ -69,25 +78,28 @@ function loadVoices(){if(!TTS.ok)return;const all=speechSynthesis.getVoices().fi
   if(!TTS.F&&!TTS.M)TTS.F=pool[0];}
 if(TTS.ok){loadVoices();try{speechSynthesis.addEventListener('voiceschanged',loadVoices);}catch(e){speechSynthesis.onvoiceschanged=loadVoices;}}
 function splitSent(t){const m=String(t).match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g);return(m||[t]).map(x=>x.trim()).filter(Boolean);}
-function stopTTS(){TTS.token++;clearTimeout(TTS.wait);if(TTS.ok){try{speechSynthesis.cancel();}catch(e){}}}
-function speakSeq(items,onStep,onDone){
+function stopTTS(){TTS.token++;clearTimeout(TTS.wait);wake(false);if(TTS.ok){try{speechSynthesis.cancel();}catch(e){}}}
+function pickVoice(it,opt){if(TTS.plain)return null;return it.who==='K'?TTS.K:((it.who==='M'?(TTS.M||TTS.F):(TTS.F||TTS.M))||(opt.theory?TTS.K:null));}
+/* items: {t:읽을 말, who:'F'|'M'|'N'|'K'(우리말), gap:읽은 뒤 쉬는 ms} 또는 {pause:ms}. opt: {awake:화면 켜 두기, rate:속도 함수, fail:실패했을 때, theory:핵심 이론} */
+function speakSeq(items,onStep,onDone,opt){opt=opt||{};
   if(!TTS.ok){toast('이 브라우저는 음성 읽기를 지원하지 않습니다. 크롬·엣지·사파리에서 열어 주세요.');return false;}
-  stopTTS();loadVoices();const tk=TTS.token;let i=0;TTS.fails=0;
-  const giveUp=function(){stopTTS();const m='이 브라우저에서 영어 음성을 재생하지 못했습니다. 크롬·엣지·사파리에서 열어 보세요.';toast(m);const e=$('#lst');if(e)e.textContent=m+' 급하면 아래 「스크립트 글로 보기」를 쓰세요.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));};
-  const next=function(){if(tk!==TTS.token)return;if(i>=items.length){if(onDone)onDone();return;}
+  stopTTS();TTS.bad={};TTS.plain=false;loadVoices();const tk=TTS.token;let i=0;TTS.fails=0;if(opt.awake)wake(true);
+  const giveUp=function(){stopTTS();if(opt.fail){opt.fail();return;}const m='이 브라우저에서 영어 음성을 재생하지 못했습니다. 크롬·엣지·사파리에서 열어 보세요.';toast(m);const e=$('#lst');if(e)e.textContent=m+' 급하면 아래 「스크립트 글로 보기」를 쓰세요.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));};
+  const next=function(){if(tk!==TTS.token)return;if(i>=items.length){wake(false);if(onDone)onDone();return;}
     const it=items[i++];if(onStep)onStep(it);
     if(it.pause){TTS.wait=setTimeout(next,it.pause/(S.rate||1));return;}
     const parts=splitSent(it.t);let j=0;
-    const say=function(){if(tk!==TTS.token)return;if(j>=parts.length){TTS.wait=setTimeout(next,320);return;}
+    const say=function(){if(tk!==TTS.token)return;if(j>=parts.length){TTS.wait=setTimeout(next,it.gap==null?320:it.gap);return;}
       const txt=parts[j++];const u=new SpeechSynthesisUtterance(txt);const two=TTS.F&&TTS.M&&!TTS.plain;
-      const v=it.who==='M'?(TTS.M||TTS.F):(TTS.F||TTS.M);
-      if(v&&!TTS.plain){u.voice=v;u.lang=v.lang;}else u.lang='en-US';
-      u.rate=S.rate||1;u.pitch=it.who==='N'?1:(two?1:(it.who==='M'?0.7:1.25));
+      const v=pickVoice(it,opt);
+      if(v){u.voice=v;u.lang=v.lang;}else u.lang=it.who==='K'?'ko-KR':'en-US';
+      u.rate=(opt.rate?opt.rate():S.rate)||1;u.pitch=it.who==='N'||opt.theory?1:(two?1:(it.who==='M'?0.7:1.25));
       const t0=Date.now();
-      const fail=function(){if(++TTS.fails>=2){giveUp();return;}TTS.plain=true;j--;say();};
-      u.onend=function(){if(tk!==TTS.token)return;if(txt.length>12&&Date.now()-t0<60){fail();return;}say();};
+      /* 실패하면 그 목소리를 빼고 다른 목소리로 두 번까지, 그다음엔 목소리를 고르지 않고 언어만 알려 준다 */
+      const fail=function(){if(TTS.plain){giveUp();return;}if(v)TTS.bad[v.voiceURI]=1;loadVoices();if(++TTS.fails>2||!pickVoice(it,opt))TTS.plain=true;j--;say();};
+      u.onend=function(){if(tk!==TTS.token)return;if(txt.length>12&&Date.now()-t0<60){fail();return;}TTS.fails=0;say();};
       u.onerror=function(e){if(tk!==TTS.token)return;if(e&&(e.error==='interrupted'||e.error==='canceled'))return;fail();};
-      TTS.keep=u;speechSynthesis.speak(u);};
+      TTS.keep=u;TTS.seq++;speechSynthesis.speak(u);};
     say();};
   TTS.wait=setTimeout(next,80);return true;}
 
@@ -178,7 +190,7 @@ VIEWS.home=function(){
     '<div class="card"><h2>내 정답률</h2>'+rows+est+'</div>'+curBtn+
     '<div class="grid">'+
       '<button class="tile hot" data-act="nav" data-v="gmenu"><b>문법</b><span>문제 '+G.length+'개 · 실전 세트 '+setsOf(G).length+'개</span></button>'+
-      '<button class="tile" data-act="nav" data-v="sheet"><b>문법 공식 정리</b><span>유형 7가지 단서·함정</span></button>'+
+      '<button class="tile" data-act="nav" data-v="sheet"><b>핵심 이론</b><span>'+(TH.L.length?'문법 유형 7가지 · 음성으로 듣기':'문법 유형 7가지 단서·함정')+'</span></button>'+
       (W.length?'<button class="tile" data-act="nav" data-v="voca"><b>단어장</b><span>'+(vCount(W).ok?'외운 단어 '+vCount(W).ok+' / '+W.length:W.length+'단어 · 하루 30개')+'</span></button>':'')+
       '<button class="tile" data-act="nav" data-v="rlist"><b>독해</b><span>지문 '+R.length+'개 · 문제 '+IDS.r.length+'개</span></button>'+
       '<button class="tile" data-act="nav" data-v="llist"><b>청취</b><span>스크립트 '+L.length+'개 · 음성 읽기</span></button>'+
@@ -198,7 +210,7 @@ VIEWS.gmenu=function(){
   return{title:'문법',html:
     '<div class="card"><h2>유형별 연습</h2><p class="small muted">고르자마자 정답과 해설이 나옵니다. 안 푼 문제와 틀린 문제가 먼저 나옵니다.</p><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><span class="small">한 번에</span>'+nsel+'<button class="btn" data-act="gtype" data-k="">전 유형 섞어서 풀기</button></div></div>'+types+
     '<h3>실전 세트</h3>'+sets+
-    '<button class="row" data-act="nav" data-v="sheet"><div class="nm"><b>문법 공식 정리 보기</b><span>유형 7가지의 단서와 함정</span></div><div class="st">→</div></button>'};};
+    '<button class="row" data-act="nav" data-v="sheet"><div class="nm"><b>핵심 이론</b><span>유형 7가지의 단서와 함정'+(TH.L.length?' · 음성으로 듣기':'')+'</span></div><div class="st">→</div></button>'};};
 
 VIEWS.gquiz=function(p){
   if(p.i>=p.ids.length){
@@ -276,10 +288,48 @@ const SHEET=[
 ['연결어','2문항','<div class="rule">빈칸 앞뒤 문장의 관계(반대·결과·추가·예시)를 먼저 정하고 보기를 봅니다.</div><table><tr><th>반대·양보</th><td>however, nevertheless, nonetheless, on the other hand, in contrast / although, even though, while, whereas / despite, in spite of</td></tr><tr><th>원인·결과</th><td>therefore, thus, as a result, consequently / because, since / because of, due to</td></tr><tr><th>추가</th><td>moreover, furthermore, in addition, besides</td></tr><tr><th>예시·강조</th><td>for example, for instance / in fact, indeed</td></tr><tr><th>대안·조건</th><td>instead, otherwise(그렇지 않으면) / unless, if, in case, once, as soon as, until, so that(~하도록)</td></tr><tr><th>동시·유사</th><td>meanwhile / similarly, likewise</td></tr></table><p><b>함정</b> · 문장 맨 앞 + 쉼표 자리는 접속부사(However, …), 두 절을 잇는 자리는 접속사(although …), 명사 앞은 전치사(despite …). 보기 넷은 보통 같은 종류라 뜻으로만 갈립니다.</p>'],
 ['관계사','2문항','<div class="rule">① 쉼표 뒤에는 that 을 못 씁니다. ② 선행사가 사람인지 사물인지 본 뒤 ③ 관계사 뒤 문장이 완전한지 봅니다.</div><table><tr><th>사람</th><td>who(주격) / whom(목적격) — 쉼표 없으면 that 도 가능</td></tr><tr><th>사물</th><td>which — 쉼표 없으면 that 도 가능</td></tr><tr><th>소유</th><td>whose + 명사</td></tr><tr><th>장소·시간</th><td>where / when + <b>완전한 문장</b>(주어·동사·목적어가 다 있음)</td></tr><tr><th>what</th><td>선행사가 없을 때만. 명사 뒤 빈칸에서는 늘 오답</td></tr></table><div class="egs">The library, <b>which was built in 1950</b>, will be renovated next year.<small>1950년에 지어진 그 도서관은 내년에 보수된다. — 쉼표 뒤라 that(×)</small></div><p><b>함정</b> · who / which / that 뒤에는 주어나 목적어가 빠진 문장, where / when 뒤에는 빠진 것이 없는 문장이 옵니다. 장소 명사 뒤라도 뒤 문장에 주어가 없으면 which 입니다.</p>']
 ];
+/* ---------- 핵심 이론 듣기 ----------
+   TH.L[t]={n:유형, segs:[[줄, 'K'|'E', 읽을 말]]}  줄은 화면 표의 몇 번째 줄인지(-1 은 시작·정리 말).
+   재생 위치는 S.th={t:유형, i:조각} 에 남겨 다음에 이어 듣는다. 멈춤은 pause() 대신 끊고, 이어 들을 때 그 조각부터 다시 읽는다(안드로이드에서 pause 가 안 듣는 일이 많다). */
+const TH={L:RAW.theory,on:false};
+const thSec=t=>TH.L[t].segs.reduce((a,s)=>a+(s[1]==='K'?s[2].replace(/[^가-힣]/g,'').length/4.2:s[2].split(' ').length/2)+.3,0);
+const thMin=s=>'약 '+Math.max(1,Math.round(s/60))+'분';
+function thPos(){const p=S.th;return p&&TH.L[p.t]&&TH.L[p.t].segs[p.i]?p:{t:0,i:0};}
+function thRow(p){const r=TH.L[p.t].segs[p.i][0];return r<0?null:$('[data-act=thfrom][data-t="'+p.t+'"][data-r="'+r+'"]');}
+function thBar(){const e=$('#thnow');if(!e)return;const p=thPos(),r=thRow(p),sg=TH.L[p.t].segs;
+  e.innerHTML='<b>'+esc(TH.L[p.t].n)+'</b> '+esc(r?r.dataset.nm:(p.i<sg.length/2?'시작':'정리'));
+  const b=$('#thgo');b.textContent=TH.on?'멈춤':(S.th?'이어 듣기':'듣기');b.setAttribute('aria-pressed',TH.on);
+  $$('.thl.cur').forEach(x=>x.classList.remove('cur'));if(r&&TH.on)r.classList.add('cur');}
+function thStop(){TH.on=false;stopTTS();thBar();}
+function thPlay(t,i){const items=[],end=S.thRep?t+1:TH.L.length;
+  for(let a=t;a<end;a++){const g=TH.L[a].segs;for(let k=a===t?i:0;k<g.length;k++){const nx=g[k+1];items.push({t:g[k][2],who:g[k][1]==='K'?'K':'F',gap:!nx?900:(nx[0]!==g[k][0]?550:180),at:{t:a,i:k}});}}
+  TH.on=speakSeq(items,function(it){const was=thPos();S.th=it.at;save();const d=$$('details.sh')[it.at.t];if(d&&!d.open)d.open=true;thBar();
+      const r=thRow(it.at);if(r&&(it===items[0]||was.t!==it.at.t||thRow(was)!==r)){const q=r.getBoundingClientRect();if(q.top<64||q.bottom>window.innerHeight-96)r.scrollIntoView({block:'center',behavior:'smooth'});}},
+    function(){if(S.thRep){thPlay(t,0);return;}TH.on=false;S.th=null;save();thBar();toast('핵심 이론을 끝까지 들었습니다.');},
+    {awake:true,theory:true,rate:()=>S.thRate,fail:function(){TH.on=false;thBar();toast('이 브라우저에서 음성을 재생하지 못했습니다. 크롬·엣지·사파리에서 열어 보세요.');}});
+  thBar();}
+/* 줄 단위로 앞뒤로 옮긴다 */
+function thMove(d){let p=thPos(),t=p.t,i=p.i;const g=()=>TH.L[t].segs;const head=()=>{while(i>0&&g()[i-1][0]===g()[i][0])i--;};
+  if(d>0){const r=g()[i][0];while(i<g().length&&g()[i][0]===r)i++;if(i>=g().length){t=(t+1)%TH.L.length;i=0;}}
+  else{const at=i;head();if(i===at){if(i>0)i--;else{t=(t+TH.L.length-1)%TH.L.length;i=g().length-1;}head();}}
+  S.th={t:t,i:i};save();if(TH.on)thPlay(t,i);else{const o=$$('details.sh')[t];if(o)o.open=true;thBar();const r=thRow(S.th);if(r)r.scrollIntoView({block:'center',behavior:'smooth'});}}
+function thMark(){$$('details.sh').forEach(function(d,t){if(!TH.L[t])return;$$('.rule,tr,.egs,.in>p',d).forEach(function(e,r){const h=$('th',e)||$('b',e);
+    e.dataset.act='thfrom';e.dataset.t=t;e.dataset.r=r;e.classList.add('thl');e.dataset.nm=e.className.includes('rule')?'핵심 규칙':(e.className.includes('egs')?'예문':h.textContent);});});thBar();}
+/* 화면을 껐다 켜면 음성이 끊긴 채 끝났다는 신호가 안 올 수 있다 → 돌아왔을 때 멈춰 있으면 읽던 조각부터 다시 읽는다 */
+document.addEventListener('visibilitychange',function(){if(document.hidden){TH.away={at:Date.now(),seq:TTS.seq};return;}if(!TH.on)return;
+  const a=TH.away,stuck=a&&Date.now()-a.at>15000&&a.seq===TTS.seq;
+  setTimeout(function(){if(!TH.on||document.hidden)return;if(stuck||speechSynthesis.paused||!speechSynthesis.speaking){const p=thPos();thPlay(p.t,p.i);}},700);});
+window.addEventListener('pagehide',function(){if(TH.on)thStop();else stopTTS();});
 VIEWS.sheet=function(){
-  return{title:'문법 공식 정리',html:'<div class="card"><p>문법은 26문항 중 24개(92점)를 목표로 잡습니다. 일곱 유형이 매번 같은 개수로 나오고, 유형마다 답을 정하는 단서가 정해져 있습니다.</p><p class="small muted">유형별 문항 수는 수험서들이 공통으로 정리한 최근 경향이고, 공식 발표 수치는 아닙니다.</p></div>'+
-    SHEET.map((x,i)=>'<details class="sh"'+(i===0?' open':'')+'><summary>'+x[0]+' <em>'+x[1]+'</em></summary><div class="in">'+x[2]+'</div></details>').join('')+
-    '<button class="pri" style="width:100%" data-act="nav" data-v="gmenu">문법 문제 풀러 가기</button>'};};
+  const on=TH.L.length>0,op=on?thPos().t:0;
+  const rates=[0.8,1,1.2,1.4,1.6].map(r=>'<option value="'+r+'"'+(+S.thRate===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
+  const player=on?'<div class="card"><h2>음성으로 듣기</h2><p class="small muted">일곱 유형을 우리말로 풀어 설명하고 영어 예문은 영어 음성으로 읽습니다. 모두 '+thMin(TH.L.reduce((a,x,t)=>a+thSec(t),0))+'입니다. 아래 표에서 줄을 누르면 그 줄부터 읽습니다.</p>'+
+    '<div class="prow"><label>속도 <select data-chg="thrate">'+rates+'</select></label><label><input type="checkbox" data-chg="threp"'+(S.thRep?' checked':'')+'> 한 유형만 반복</label></div>'+
+    '<p class="small muted">'+(navigator.wakeLock?'듣는 동안에는 화면이 저절로 꺼지지 않습니다. 화면을 직접 끄거나 다른 앱으로 옮기면 멈출 수 있습니다.':'화면이 꺼지면 멈출 수 있습니다. 듣는 동안에는 화면이 꺼지지 않게 해 두세요.')+'</p></div>':'';
+  return{title:'문법 핵심 이론',after:on?thMark:null,html:'<div class="card"><p>문법은 26문항 중 24개(92점)를 목표로 잡습니다. 일곱 유형이 매번 같은 개수로 나오고, 유형마다 답을 정하는 단서가 정해져 있습니다.</p><p class="small muted">유형별 문항 수는 수험서들이 공통으로 정리한 최근 경향이고, 공식 발표 수치는 아닙니다.</p></div>'+player+
+    SHEET.map((x,i)=>'<details class="sh"'+(i===op?' open':'')+'><summary>'+x[0]+' <em>'+x[1]+'</em></summary><div class="in">'+(TH.L[i]?'<button class="btn thb" data-act="thtype" data-t="'+i+'">▶ '+x[0]+' 듣기 <small>'+thMin(thSec(i))+'</small></button>':'')+x[2]+'</div></details>').join('')+
+    '<button class="'+(on?'btn':'pri')+'" style="width:100%" data-act="nav" data-v="gmenu">문법 문제 풀러 가기</button>'+
+    (on?'<div class="bar"><div class="barin"><span class="cnt" id="thnow"></span><button data-act="thprev" aria-label="앞 줄">이전</button><button class="pri" id="thgo" data-act="thgo">듣기</button><button data-act="thnext" aria-label="다음 줄">다음</button></div></div>':'')};};
 
 /* ---------- 동작 ---------- */
 function gStart(k,ids){const pool=ids||(k?G.filter(q=>q.type===k):G).map(q=>q.id);const rank=id=>{const h=S.hist[id];return !h?0:(h.last?2:1);};
@@ -352,6 +402,11 @@ function vCards(ids,title){return{title:title,ids:ids,i:0,open:false,no:[]};}
 const vUnknown=()=>W.filter(o=>S.voc[o.w]===0);
 
 const ACT={
+  thgo:function(){if(TH.on){thStop();return;}const p=thPos();thPlay(p.t,p.i);},
+  thtype:b=>thPlay(+b.dataset.t,0),
+  thfrom:function(b){const t=+b.dataset.t;thPlay(t,TH.L[t].segs.findIndex(s=>s[0]===+b.dataset.r));},
+  thprev:()=>thMove(-1),
+  thnext:()=>thMove(1),
   vday:b=>go('vday',{d:+b.dataset.d}),
   vgo:function(b){go('vday',{d:+b.dataset.d,hide:cur().p.hide},true);},
   vhide:function(b){cur().p.hide=b.dataset.h;renderKeep();},
@@ -404,9 +459,11 @@ const ACT={
     p.lines.forEach((ln,i)=>items.push({t:ln.t,who:ln.s==='N'?(p.voice||'F'):ln.s,msg:'지문 재생 중 '+(i+1)+' / '+p.lines.length,ln:i+1}));
     if(full){items.push({pause:900});items.push({t:'Now answer the questions.',who:'N',msg:'안내'});p.qs.forEach(function(q,i){items.push({t:'Number '+nums[q.id]+'. '+q.q,who:'N',msg:'질문 다시 읽는 중 '+(i+1)+' / '+p.qs.length+' — 답을 고르세요'});items.push({pause:6000});});}
     speakSeq(items,function(it){const e=$('#lst');if(e&&it.msg)e.textContent=it.msg;$$('.ln.cur').forEach(x=>x.classList.remove('cur'));if(it.ln){const l=document.getElementById('ln-'+it.ln);if(l)l.classList.add('cur');}},
-      function(){const e=$('#lst');if(e)e.textContent='재생이 끝났습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));});}
+      function(){const e=$('#lst');if(e)e.textContent='재생이 끝났습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));},{awake:true});}
 };
 const CHG={
+  thrate:function(e){S.thRate=+e.value;save();if(TH.on){const p=thPos();thPlay(p.t,p.i);}},
+  threp:function(e){S.thRep=e.checked;save();if(TH.on){const p=thPos();thPlay(p.t,p.i);}},
   rate:e=>{S.rate=+e.value;save();},
   showq:e=>{S.showQ=e.checked;save();renderKeep();},
   gn:e=>{S.gN=e.value;save();},
@@ -425,6 +482,6 @@ document.addEventListener('keydown',function(e){const c=cur();if(!c||e.ctrlKey||
   if(p.picked==null){const k=e.key.toLowerCase();const i='1234'.indexOf(k)>=0?'1234'.indexOf(k):'abcd'.indexOf(k);if(i>=0&&k.length===1){const b=$$('.ch button')[i];if(b){e.preventDefault();b.click();}}}
   else if(e.key==='Enter'||e.key===' '||e.key==='ArrowRight'){e.preventDefault();ACT[c.name==='vquiz'?'vnext':'gnext']();}});
 if(S.cur){try{sessQs(S.cur).forEach(q=>{if(!q)throw 0;});}catch(e){S.cur=null;}}
-window.__gs={W:W,DAYS:DAYS,vMakeQ:vMakeQ,S:()=>S,stack:stack,G:G,R:R,L:L,QMAP:QMAP,TTS:TTS};
+window.__gs={W:W,DAYS:DAYS,vMakeQ:vMakeQ,S:()=>S,stack:stack,G:G,R:R,L:L,QMAP:QMAP,TTS:TTS,TH:TH,WL:WL};
 go('home',{});
 })();
