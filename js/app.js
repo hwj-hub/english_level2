@@ -28,7 +28,7 @@ const POS={n:'명사',v:'동사',a:'형용사',ad:'부사',ph:'표현',pr:'전�
 
 /* ---------- 저장 ---------- */
 const KEY='gtelp_study_v1';
-const DEF={thAt:0,thRate:1,thRep:false,examDate:'',voc:{},hist:{},wrong:{},mocks:[],rate:1,showQ:false,gN:'10',cur:null};
+const DEF={sgRate:1,sgRep:'',thAt:0,thRate:1,thRep:false,examDate:'',voc:{},hist:{},wrong:{},mocks:[],rate:1,showQ:false,gN:'10',cur:null};
 let S=(function(){try{return Object.assign({},DEF,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){return Object.assign({},DEF);}})();
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
 function record(id,ok){const h=S.hist[id]||(S.hist[id]={n:0,ok:0});h.n++;if(ok)h.ok++;h.last=ok?1:0;h.t=Date.now();if(ok)delete S.wrong[id];else S.wrong[id]=1;}
@@ -68,7 +68,7 @@ function wake(on){WL.want=on;
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&WL.want)wake(true);});
 /* 청취·단어장 파일 재생기. ls={o,m,from,to,end} 는 지금 트는 것.
    o={src, dur, title, sub, steps:[앞뒤 단추로 옮길 자리(초)], cue(t)->{m:상태 글, id:강조할 칸}}
-   m: full 실전처럼 · body 지문만 · line 지문 한 줄 · day 하루치 단어 · word 단어 하나 */
+   m: full 실전처럼 · body 지문만 · line 지문 한 줄 · day 하루치 단어 · word 단어 하나 · song 단어 노래 */
 const LA=new Audio();LA.preload='auto';
 let ls=null,lsWant=null,lsGoal=null,lsWait=false,lsT=0;
 /* a 에서 t 초까지 시작한 것의 개수 */
@@ -80,38 +80,54 @@ function lsPart(p){const A=p.au;return{src:A.src,dur:A.dur,title:p.title_ko,sub:
   i=lsAt(A.r,t);return{m:i?'질문 다시 읽는 중 '+i+' / '+A.r.length+' — 답을 고르세요':'안내'};}};}
 /* 단어장 하루치: d.au={src, dur, mb, w:[단어 시작], x:[예문 시작], e:[예문 끝]}  _src/audio/make_voca.py */
 function lsDay(d){return{src:d.au.src,dur:d.au.dur,title:d.d+'일차 단어',sub:d.n,steps:d.au.w,cue:function(t){const i=Math.max(1,lsAt(d.au.w,t)),o=d.ws[i-1];return{m:i+' / '+d.ws.length+' · '+o.w,id:'vi-'+o.i};}};}
+/* 단어 노래: d.so={src, dur, mb, t:가락 이름, w:[절에서 단어 시작], k:[후렴에서 뜻 시작], a:[후렴에서 영어 시작], s:[부르는 뜻]}  여섯 단어씩 절과 후렴  _src/audio/make_song.py */
+const SG=6;
+/* 묶음 처음(sgFrom)은 단어보다 조금 앞이라 여유를 둔다. 없으면 되감은 자리를 앞 묶음으로 본다 */
+const sgGrp=(A,t)=>Math.max(0,lsAt(A.w.filter((x,i)=>i%SG===0),t+.1)-1);
+const sgFrom=(A,g)=>g?A.w[g*SG]-.05:0, sgTo=(A,g)=>(g+1)*SG<A.w.length?A.w[(g+1)*SG]-.06:A.dur+9;
+function lsSong(d){const A=d.so,st=A.w.concat(A.k).sort((a,b)=>a-b);return{src:A.src,dur:A.dur,title:d.d+'일차 단어 노래',sub:d.n,steps:st,A:A,cue:function(t){
+  const j=lsAt(st,t)-1;if(j<0)return{m:'시작합니다',sg:{}};
+  const c=A.w.indexOf(st[j])<0,i=c?A.k.indexOf(st[j]):A.w.indexOf(st[j]),o=d.ws[i],hid=c&&t<A.a[i]-.05;
+  return{m:(Math.floor(i/SG)+1)+'묶음 '+(c?'후렴':'절')+' · '+(hid?A.s[i]:o.w),id:'sw-'+o.i,sg:{c:c,w:hid?'':o.w,k:A.s[i]}};}};}
+function sgShow(c){const e=$('#sg');if(!e||!c)return;const on=c.k!=null;$('#sgt').textContent=!on?'영어 두 번, 뜻 한 번 부르고 후렴에서 뒤집습니다':(c.c?(c.w?'후렴 · 맞혔나요?':'후렴 · 뜻을 듣고 영어를 떠올려 보세요'):'절 · 따라 불러 보세요');
+  $('#sgw').textContent=on?(c.w||'?'):'♪';$('#sgk').textContent=on?c.k:'';e.classList.toggle('ch',!!c.c);}
+const lsRate=()=>(ls&&ls.m==='song'?S.sgRate:S.rate)||1;
 const lsNow=()=>lsWant!=null?lsWant:LA.currentTime;
 const lsOn=()=>!!ls&&!ls.end&&ls.m!=='word';
 /* 상태 글(#lst)과 멈춤 단추(#lsgo)를 맞춘다. 단추에 data-go 가 있으면(단어장) 멈춰 있을 때 그 이름으로 처음부터 튼다 */
-function lsBar(){$$('.ln.cur,.vi.cur').forEach(x=>x.classList.remove('cur'));
+function lsBar(){$$('.ln.cur,.vi.cur,.sgl.cur').forEach(x=>x.classList.remove('cur','hid'));
   const e=$('#lst'),b=$('#lsgo'),on=!!ls&&!LA.paused,c=ls?ls.o.cue(lsNow()):null;
   if(on&&'mediaSession' in navigator&&window.MediaMetadata&&ls.shown!==c.m){ls.shown=c.m;navigator.mediaSession.metadata=new MediaMetadata({title:ls.o.title,artist:ls.o.sub+' · '+c.m,artwork:[{src:'og-image.png',sizes:'1200x630',type:'image/png'}]});}
+  if(c&&c.sg&&!ls.end)sgShow(c.sg);
   if(!e||!b)return;const go=b.dataset.go;
   if(lsOn()){e.textContent=on&&lsWait?'불러오는 중…':(on?'':'멈춤 · ')+c.m;b.disabled=false;b.textContent=on?'멈춤':'이어 듣기';
-    const h=c.id&&document.getElementById(c.id);if(h){h.classList.add('cur');
-      if(ls.m==='day'&&ls.at!==c.id){ls.at=c.id;const q=h.getBoundingClientRect();if(q.top<64||q.bottom>window.innerHeight-96)h.scrollIntoView({block:'center',behavior:'smooth'});}}}
+    const h=c.id&&document.getElementById(c.id);if(h){h.classList.add('cur');if(c.sg&&!c.sg.w)h.classList.add('hid'); /* 후렴에서 떠올리는 동안 목록의 영어도 가린다 */
+      if((ls.m==='day'||ls.m==='song')&&ls.at!==c.id){ls.at=c.id;const q=h.getBoundingClientRect(),z=$('#sg'),top=z?z.getBoundingClientRect().bottom+4:64;if(q.top<top||q.bottom>window.innerHeight-96)h.scrollIntoView({block:'center',behavior:'smooth'});}}}
   else{if(ls&&ls.m!=='word')e.textContent='재생이 끝났습니다.';else if(e.dataset.def)e.textContent=e.dataset.def;b.disabled=!go;b.textContent=go||'멈춤';}}
-function lsSeek(t){lsGoal=null;if(LA.readyState){lsWant=null;LA.currentTime=t;}else lsWant=t;}
+function lsSeek(t){lsGoal=null;if(ls)ls.g=null;if(LA.readyState){lsWant=null;LA.currentTime=t;}else lsWant=t;}
 function lsPlay(o,m,from,to){clearTimeout(lsT);ls={o:o,m:m,from:from,to:to,end:false};
   if(LA.error||LA.getAttribute('src')!==o.src){LA.src=o.src;LA.load();lsWait=true;}
   lsSeek(from);lsGo();}
-function lsGo(){LA.defaultPlaybackRate=LA.playbackRate=S.rate||1;const r=LA.play();if(r)r.catch(function(e){if(e.name!=='AbortError'&&!LA.error)lsFail();});lsBar();}
+function lsGo(){LA.defaultPlaybackRate=LA.playbackRate=lsRate();const r=LA.play();if(r)r.catch(function(e){if(e.name!=='AbortError'&&!LA.error)lsFail();});lsBar();}
 function lsFail(){lsWait=false;LA.pause();ls=null;lsBar();const m='음성 파일을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';toast(m);const e=$('#lst');if(e&&!e.dataset.def)e.textContent=m;}
-function lsEnd(){clearTimeout(lsT);if(!ls||ls.end)return;ls.end=true;LA.pause();lsBar();}
+function lsEnd(){clearTimeout(lsT);if(!ls||ls.end)return;
+  if(ls.m==='song'&&S.sgRep&&LA.ended){lsSeek(S.sgRep==='g'?sgFrom(ls.o.A,sgGrp(ls.o.A,ls.o.dur)):0);lsGo();return;}ls.end=true;LA.pause();lsBar();}
 /* 이 화면을 떠나면 끄고 파일도 놓아 준다 */
 function lsOff(){clearTimeout(lsT);if(!ls)return;ls=null;LA.pause();lsWant=lsGoal=null;lsWait=false;LA.removeAttribute('src');LA.load();if('mediaSession' in navigator)navigator.mediaSession.metadata=null;}
 /* 앞뒤 단추(잠금 화면에서도): 질문·지문 줄·단어 단위로 옮긴다. 3초 넘게 들었으면 「이전」은 그 처음으로 */
 function lsMove(d){if(!lsOn())return;const all=ls.o.steps.filter(t=>t>=ls.from-.01&&t<ls.to),now=lsNow(),i=lsAt(all,now)-1;
   if(d>0){if(i+1<all.length)lsSeek(all[i+1]);}else lsSeek(i<0?ls.from:all[now-all[i]<3?Math.max(0,i-1):i]);lsBar();}
 /* 정한 자리에서 멈춘다. timeupdate 는 0.25초마다라 남은 시간이 짧으면 시계로 맞춘다 */
-function lsTick(){clearTimeout(lsT);if(!ls||ls.end||LA.paused||LA.seeking||lsWant!=null)return;const left=(ls.to-LA.currentTime)/LA.playbackRate;
-  if(left<=.02){lsEnd();return;}if(left<.5)lsT=setTimeout(lsTick,left*1000);lsBar();}
-LA.addEventListener('loadedmetadata',function(){if(lsWant!=null){LA.currentTime=lsGoal=lsWant;lsWant=null;}LA.playbackRate=S.rate||1;});
+function lsTick(){clearTimeout(lsT);if(!ls||ls.end||LA.paused||LA.seeking||lsWant!=null)return;let to=ls.to;
+  if(ls.m==='song'&&S.sgRep==='g'){const A=ls.o.A;if(ls.g==null)ls.g=sgGrp(A,LA.currentTime);to=sgTo(A,ls.g);if(LA.currentTime>=to-.02){lsSeek(sgFrom(A,ls.g));lsBar();return;}}
+  const left=(to-LA.currentTime)/LA.playbackRate;
+  if(left<=.02&&to===ls.to){lsEnd();return;}if(left<.5)lsT=setTimeout(lsTick,left*1000);lsBar();}
+LA.addEventListener('loadedmetadata',function(){if(lsWant!=null){LA.currentTime=lsGoal=lsWant;lsWant=null;}LA.playbackRate=lsRate();});
 LA.addEventListener('canplay',function(){if(lsGoal!=null&&Math.abs(LA.currentTime-lsGoal)>1.5)LA.currentTime=lsGoal;lsGoal=null;});
 LA.addEventListener('timeupdate',lsTick);
 LA.addEventListener('ended',lsEnd);
-/* 실전처럼 풀 때는 보기를 봐야 하니 화면이 저절로 꺼지지 않게 한다(전원 단추로 꺼도 소리는 이어진다) */
-LA.addEventListener('play',function(){if(ls&&ls.end){ls.end=false;ls.to=ls.o.dur+9;}wake(!!ls&&ls.m==='full');lsBar();}); /* 다 들은 뒤 잠금 화면에서 다시 누르면 이어서 끝까지 */
+/* 실전처럼 풀 때는 보기를, 노래할 때는 가사를 봐야 하니 화면이 저절로 꺼지지 않게 한다(전원 단추로 꺼도 소리는 이어진다) */
+LA.addEventListener('play',function(){if(ls&&ls.end){ls.end=false;ls.to=ls.o.dur+9;}wake(!!ls&&(ls.m==='full'||ls.m==='song'));lsBar();}); /* 다 들은 뒤 잠금 화면에서 다시 누르면 이어서 끝까지 */
 LA.addEventListener('pause',function(){wake(false);lsBar();});
 LA.addEventListener('waiting',function(){lsWait=true;lsBar();});
 LA.addEventListener('playing',function(){lsWait=false;lsBar();});
@@ -167,7 +183,7 @@ function readHTML(p,s,nums){const g=s.graded;
   const qs=p.qs.map(q=>qHTML(q,{num:nums[q.id],picked:s.answers[q.id],graded:g})).join('');
   return '<div class="rd" data-tab="pass"><div class="tabs"><button class="on" data-act="tab" data-t="pass">지문</button><button data-act="tab" data-t="qs">문제 '+p.qs.length+'개</button></div>'+
     '<article class="pass"><div class="kind">Part '+p.part+' · '+(KIND[p.kind]||'')+'</div><h2>'+esc(p.title)+'</h2>'+(g?'<button class="lnk" data-act="ko">문단별 해석 보기 / 숨기기</button>':'')+paras+'</article><div class="qs">'+qs+'</div></div>';}
-const rateOpts=()=>[0.8,0.9,1,1.1].map(r=>'<option value="'+r+'"'+(+S.rate===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
+const rateOpts=v=>[0.8,0.9,1,1.1].map(r=>'<option value="'+r+'"'+(+(v||S.rate)===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
 function listenHTML(p,s,nums){const g=s.graded,show=g||s.reveal[p.id];
   let h='<div class="player"><div class="kind">Part '+p.part+' · '+LPART[p.part]+'</div><h2>'+esc(p.title_ko)+'</h2>'+
     '<div class="pbtn"><button class="pri" data-act="play" data-m="full" data-pid="'+p.id+'">▶ 실전처럼 듣기</button><button data-act="play" data-m="body" data-pid="'+p.id+'">지문만 듣기</button><button id="lsgo" data-act="lsgo" disabled>멈춤</button></div>'+
@@ -208,7 +224,7 @@ VIEWS.home=function(){
     '<div class="grid">'+
       '<button class="tile hot" data-act="nav" data-v="gmenu"><b>문법</b><span>문제 '+G.length+'개 · 실전 세트 '+setsOf(G).length+'개</span></button>'+
       '<button class="tile" data-act="nav" data-v="sheet"><b>핵심 이론</b><span>'+(CUE.length?'문법 유형 7가지 · 음성으로 듣기':'문법 유형 7가지 단서·함정')+'</span></button>'+
-      (W.length?'<button class="tile" data-act="nav" data-v="voca"><b>단어장</b><span>'+(vCount(W).ok?'외운 단어 '+vCount(W).ok+' / '+W.length:W.length+'단어 · 하루 30개')+'</span></button>':'')+
+      (W.length?'<button class="tile" data-act="nav" data-v="voca"><b>단어장</b><span>'+(vCount(W).ok?'외운 단어 '+vCount(W).ok+' / '+W.length:W.length+'단어 · 노래로도 외우기')+'</span></button>':'')+
       '<button class="tile" data-act="nav" data-v="rlist"><b>독해</b><span>지문 '+R.length+'개 · 문제 '+IDS.r.length+'개</span></button>'+
       '<button class="tile" data-act="nav" data-v="llist"><b>청취</b><span>지문 '+L.length+'개 · 문제 '+IDS.l.length+'개</span></button>'+
       '<button class="tile" data-act="nav" data-v="mocks"><b>모의고사</b><span>'+mockSets().length+'회분 · 회당 80문항</span></button>'+
@@ -376,8 +392,8 @@ VIEWS.voca=function(){
   const c=vCount(W),nx=DAYS.find(d=>vCount(d.ws).ok<d.ws.length);
   return{title:'단어장',html:
     '<div class="card"><h2>외운 단어 '+c.ok+' <small class="muted">/ '+W.length+'</small></h2>'+vMeter(W)+
-      '<p class="small muted">시험 지문 갈래별로 하루 30개씩, '+DAYS.length+'일 분량입니다. 어휘 문제가 뜻이 가까운 말을 고르는 유형이라 단어마다 동의어를 붙였습니다. 발음은 AI로 만든 음성입니다.</p>'+
-      '<div class="vbtn">'+(nx?'<button class="pri" data-act="vday" data-d="'+nx.d+'">'+nx.d+'일차 외우기</button>':'')+
+      '<p class="small muted">시험 지문 갈래별로 하루 30개씩, '+DAYS.length+'일 분량입니다. 어휘 문제가 뜻이 가까운 말을 고르는 유형이라 단어마다 동의어를 붙였습니다. 발음과 노래는 AI로 만든 음성입니다.</p>'+
+      '<div class="vbtn">'+(nx?'<button class="pri" data-act="vday" data-d="'+nx.d+'">'+nx.d+'일차 외우기</button><button class="btn" data-act="vsong" data-d="'+nx.d+'">♪ '+nx.d+'일차 노래</button>':'')+
       (c.no?'<button class="btn" data-act="vunk">모르는 단어 '+c.no+'개</button>':'')+'</div></div>'+
     '<div class="card"><h2>섞어서 퀴즈 20문제</h2><p class="small muted">모르는 단어와 안 외운 단어가 먼저 나옵니다. 맞히면 외운 단어로, 틀리면 모르는 단어로 표시됩니다.</p>'+
       '<div class="vbtn"><button class="btn" data-act="vquiz" data-m="syn">동의어 고르기</button><button class="btn" data-act="vquiz" data-m="ko">뜻 고르기</button></div></div>'+
@@ -387,13 +403,24 @@ VIEWS.vday=function(p){
   const seg=[['','모두 보기'],['ko','뜻 가리기'],['en','영어 가리기']].map(o=>'<button class="'+((p.hide||'')===o[0]?'on':'')+'" data-act="vhide" data-h="'+o[0]+'">'+o[1]+'</button>').join('');
   return{title:d.d+'일차 단어',after:lsBar,html:
     '<div class="card"><h2>'+esc(d.n)+'</h2><p class="small muted">'+esc(d.g)+' · 외움 <b id="vcnt">'+c.ok+'</b> / '+d.ws.length+'</p>'+
-      '<div class="vbtn"><button class="pri" data-act="vcard" data-d="'+d.d+'">카드로 외우기</button><button class="btn" data-act="vquiz" data-m="syn" data-d="'+d.d+'">동의어 퀴즈</button><button class="btn" data-act="vquiz" data-m="ko" data-d="'+d.d+'">뜻 퀴즈</button></div>'+
+      '<div class="vbtn"><button class="pri" data-act="vcard" data-d="'+d.d+'">카드로 외우기</button><button class="btn" data-act="vsong" data-d="'+d.d+'">♪ 노래로 외우기</button><button class="btn" data-act="vquiz" data-m="syn" data-d="'+d.d+'">동의어 퀴즈</button><button class="btn" data-act="vquiz" data-m="ko" data-d="'+d.d+'">뜻 퀴즈</button></div>'+
       '<div class="prow" style="margin-top:8px"><label>듣기 속도 <select data-chg="rate">'+rateOpts()+'</select></label><a class="lnk thdl" href="'+d.au.src+'" download="'+d.au.src.split('?')[0].split('/').pop()+'">음성 파일 저장 ('+d.au.mb+'MB)</a></div>'+
       '<p class="small muted">아래 「듣기」를 누르면 단어와 예문을 차례로 읽어 주고, 화면을 꺼도 이어집니다. 품사에 따라 발음이 달라지는 단어는 to나 a를 붙여 읽습니다. 사람이 녹음한 것이 아니라 AI로 만든 음성입니다.</p></div>'+
     '<div class="tabs3">'+seg+'</div>'+(p.hide?'<p class="hint">가려진 단어를 누르면 보입니다.</p>':'')+
     '<div class="vl'+(p.hide?' h-'+p.hide:'')+'">'+d.ws.map(vItem).join('')+'</div>'+
     '<div class="vbtn">'+(pv?'<button class="btn" data-act="vgo" data-d="'+pv.d+'">← '+pv.d+'일차</button>':'')+(nx?'<button class="btn" data-act="vgo" data-d="'+nx.d+'">'+nx.d+'일차 →</button>':'')+'</div>'+
     '<div class="bar"><div class="barin"><span class="cnt" id="lst" data-def="단어·예문 '+thMin(d.au.dur)+'">단어·예문 '+thMin(d.au.dur)+'</span><button data-act="lsprev" aria-label="앞 단어">이전</button><button class="pri" id="lsgo" data-act="lsgo" data-go="듣기">듣기</button><button data-act="lsnext" aria-label="다음 단어">다음</button></div></div>'};};
+VIEWS.vsong=function(p){
+  const d=vDay(p.d),A=d.so,i=DAYS.indexOf(d),pv=DAYS[i-1],nx=DAYS[i+1],n=Math.ceil(d.ws.length/SG);
+  const rep=[['','한 번만'],['g','한 묶음(6단어)'],['all','노래 전체']].map(o=>'<option value="'+o[0]+'"'+((S.sgRep||'')===o[0]?' selected':'')+'>'+o[1]+'</option>').join('');
+  let li='';for(let g=0;g<n;g++)li+='<h3>'+(g+1)+'묶음</h3><div class="sgs">'+d.ws.slice(g*SG,g*SG+SG).map((o,k)=>'<button class="sgl" id="sw-'+o.i+'" data-act="sgat" data-k="'+(g*SG+k)+'"><b lang="en">'+esc(o.w)+'</b><span>'+esc(A.s[g*SG+k])+'</span></button>').join('')+'</div>';
+  return{title:d.d+'일차 노래',after:function(){sgShow({});lsBar();},html:
+    '<div class="card sg" id="sg" aria-live="off"><div class="sgt" id="sgt"></div><b id="sgw" lang="en"></b><div class="vm" id="sgk"></div></div>'+
+    '<div class="card"><h2>'+esc(d.n)+'</h2><p class="small muted">'+esc(A.t)+' · 여섯 단어씩 다섯 묶음입니다. 절에서는 영어를 두 번, 뜻을 한 번 부릅니다. 후렴에서는 뜻이 먼저 나오니, 쉬는 박자에 영어를 떠올려 보세요. 강세가 있는 글자를 박자에 맞췄습니다.</p>'+
+      '<div class="prow"><label>반복 <select data-chg="sgrep">'+rep+'</select></label><label>속도 <select data-chg="sgrate">'+rateOpts(S.sgRate)+'</select></label><a class="lnk thdl" href="'+A.src+'" download="'+A.src.split('?')[0].split('/').pop()+'">노래 파일 저장 ('+A.mb+'MB)</a></div>'+
+      '<p class="small muted">사람이 부른 것이 아니라 AI로 만든 음성에 가락을 입힌 노래입니다. 아래 단어를 누르면 그 단어부터 나옵니다. 전원 단추로 화면을 꺼도 이어지고, 멈추면 크롬이나 사파리에서 열거나 파일을 저장해 음악 앱으로 들으세요.</p></div>'+li+
+    '<div class="vbtn">'+(pv?'<button class="btn" data-act="sgday" data-d="'+pv.d+'">← '+pv.d+'일차 노래</button>':'')+(nx?'<button class="btn" data-act="sgday" data-d="'+nx.d+'">'+nx.d+'일차 노래 →</button>':'')+'</div>'+
+    '<div class="bar"><div class="barin"><span class="cnt" id="lst" data-def="노래 '+thMin(A.dur)+'">노래 '+thMin(A.dur)+'</span><button data-act="lsprev" aria-label="앞 단어">이전</button><button class="pri" id="lsgo" data-act="lsgo" data-go="듣기">듣기</button><button data-act="lsnext" aria-label="다음 단어">다음</button></div></div>'};};
 function vItem(o){const v=S.voc[o.w];
   return '<div class="vi" id="vi-'+o.i+'" data-act="vshow"><div class="vh"><b class="en" lang="en">'+esc(o.w)+'</b><span class="ps">'+POS[o.p]+'</span><button class="say" data-act="vsay" data-i="'+o.i+'" aria-label="'+esc(o.w)+' 발음 듣기">발음</button>'+
     '<button class="kn'+(v===1?' on':(v===0?' no':''))+'" data-act="vknow" data-i="'+o.i+'" aria-pressed="'+(v===1)+'">'+(v===0?'모름':'외움')+'</button></div>'+
@@ -441,6 +468,9 @@ const ACT={
   thprev:()=>thMove(-1),
   thnext:()=>thMove(1),
   vday:b=>go('vday',{d:+b.dataset.d}),
+  vsong:b=>go('vsong',{d:+b.dataset.d}),
+  sgday:b=>go('vsong',{d:+b.dataset.d},true),
+  sgat:function(b){const d=vDay(cur().p.d),t=d.so.w[+b.dataset.k];if(lsOn()){lsSeek(t);if(LA.paused)lsGo();else lsBar();}else lsPlay(lsSong(d),'song',t,d.so.dur+9);},
   vgo:function(b){go('vday',{d:+b.dataset.d,hide:cur().p.hide},true);},
   vhide:function(b){cur().p.hide=b.dataset.h;renderKeep();},
   vshow:function(b){const l=b.closest('.vl');if(l&&/h-/.test(l.className))b.classList.toggle('show');},
@@ -486,7 +516,7 @@ const ACT={
   evi:function(b){const el=document.getElementById(b.dataset.t);if(!el)return;const rd=el.closest('.rd');if(rd&&rd.dataset.tab!=='pass'&&window.matchMedia('(max-width:979px)').matches){rd.dataset.tab='pass';$$('.tabs button',rd).forEach(x=>x.classList.toggle('on',x.dataset.t==='pass'));}
     el.scrollIntoView({block:'center',behavior:'smooth'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');},
   reveal:function(b){const s=cur().p;if(!confirm('스크립트를 글로 보면 듣기 연습이 되지 않습니다. 볼까요?'))return;s.reveal[b.dataset.pid]=1;renderKeep();},
-  lsgo:function(){if(lsOn()){if(LA.paused)lsGo();else LA.pause();}else if(cur().name==='vday'){const d=vDay(cur().p.d);lsPlay(lsDay(d),'day',0,d.au.dur+9);}},
+  lsgo:function(){if(lsOn()){if(LA.paused)lsGo();else LA.pause();}else if(cur().name==='vday'){const d=vDay(cur().p.d);lsPlay(lsDay(d),'day',0,d.au.dur+9);}else if(cur().name==='vsong'){const d=vDay(cur().p.d);lsPlay(lsSong(d),'song',0,d.so.dur+9);}},
   lsprev:()=>lsMove(-1),
   lsnext:()=>lsMove(1),
   line:function(b){const p=PMAP[b.dataset.pid],i=+b.dataset.n,A=p.au;lsPlay(lsPart(p),'line',A.l[i],i+1<A.l.length?A.l[i+1]-.05:A.e);},
@@ -495,7 +525,9 @@ const ACT={
 const CHG={
   thrate:function(e){S.thRate=+e.value;save();AU.defaultPlaybackRate=AU.playbackRate=S.thRate;},
   threp:function(e){S.thRep=e.checked;save();},
-  rate:e=>{S.rate=+e.value;save();LA.defaultPlaybackRate=LA.playbackRate=S.rate;},
+  rate:e=>{S.rate=+e.value;save();LA.defaultPlaybackRate=LA.playbackRate=lsRate();},
+  sgrate:e=>{S.sgRate=+e.value;save();LA.defaultPlaybackRate=LA.playbackRate=lsRate();},
+  sgrep:e=>{S.sgRep=e.value;save();if(ls)ls.g=null;},
   showq:e=>{S.showQ=e.checked;save();renderKeep();},
   gn:e=>{S.gN=e.value;save();},
   exam:function(e){if(e.value==='x'){S.examX=1;if(EXAMS.some(x=>x[1]===S.examDate))S.examDate='';}else{S.examX=0;S.examDate=e.value;}save();render();},
