@@ -160,3 +160,6 @@ code{font-family:inherit;font-weight:700;color:var(--pri)}
 .sgl{min-height:58px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;background:var(--card);text-align:left}
 .sgl b{display:block;line-height:1.3}.sgl span{font-size:14px;color:var(--sub)}
 .sgl.cur{border-color:var(--pri);background:var(--pri-soft)}.sgl.hid b{color:transparent;border-bottom:2px dashed var(--pri);width:70%}
+/* 핵심 이론 노래: 큰 글자가 한 줄 문장이라 두 줄까지 자리를 비워 둔다 */
+.sg.ts{min-height:152px;word-break:keep-all}.sg.ts>b{font-size:25px;min-height:2.6em;display:flex;align-items:center;justify-content:center}.sg.ts .vm{font-size:16px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tsl{gap:6px}.tsl .sgl{min-height:46px;word-break:keep-all}.tsl .sgl b{font-weight:600}.tsl .qa span{display:block}.tsl .qa:not(.hid) b{color:var(--pri)}.tsl i{font-style:normal}
