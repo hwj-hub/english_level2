@@ -44,7 +44,7 @@ function verdict(sum){const avg=(sum/3).toFixed(1);
 /* ---------- 화면 전환 ---------- */
 const stack=[];let tick=null,homeJump=false;
 const cur=()=>stack[stack.length-1];
-function cleanup(){thOff();stopTTS();clearInterval(tick);tick=null;$('#timer').textContent='';$('#timer').classList.remove('over');}
+function cleanup(){thOff();lsOff();clearInterval(tick);tick=null;$('#timer').textContent='';$('#timer').classList.remove('over');}
 function go(name,p,replace){cleanup();if(replace)stack[stack.length-1]={name:name,p:p||{}};else{stack.push({name:name,p:p||{}});if(stack.length>1)history.pushState({n:stack.length},'');}render();window.scrollTo(0,0);}
 function render(){const c=cur();const v=VIEWS[c.name](c.p);$('#ttl').textContent=v.title;$('#back').hidden=stack.length<2;const m=$('#app');m.className=v.wide?'wide':'';m.innerHTML=v.html;if(v.after)v.after();}
 function renderKeep(){const y=window.scrollY;render();window.scrollTo(0,y);}
@@ -59,48 +59,63 @@ $('#back').addEventListener('click',()=>history.back());
 function goHome(){if(stack.length>1){homeJump=true;history.go(-(stack.length-1));}else{render();window.scrollTo(0,0);}}
 
 /* ---------- 음성 ---------- */
-const TTS={ok:('speechSynthesis' in window),F:null,M:null,bad:{},token:0,keep:null};
-/* 재생하는 동안 화면이 저절로 꺼지지 않게 잡아 둔다(휴대폰은 화면이 꺼지면 음성이 멈출 수 있다) */
+/* 재생하는 동안 화면이 저절로 꺼지지 않게 잡아 둔다 */
 const WL={want:false,busy:false,lock:null};
 function wake(on){WL.want=on;
   if(on&&!WL.lock&&!WL.busy&&navigator.wakeLock&&!document.hidden){WL.busy=true;
     navigator.wakeLock.request('screen').then(function(l){WL.busy=false;if(!WL.want){l.release();return;}WL.lock=l;l.addEventListener('release',function(){if(WL.lock===l)WL.lock=null;});},function(){WL.busy=false;});}
   if(!on&&WL.lock){const l=WL.lock;WL.lock=null;l.release();}}
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&WL.want)wake(true);});
-function loadVoices(){if(!TTS.ok)return;const vs=speechSynthesis.getVoices().filter(v=>!TTS.bad[v.voiceURI]);
-  const all=vs.filter(v=>/^en[-_]/i.test(v.lang));TTS.F=TTS.M=null;if(!all.length)return;
-  const us=all.filter(v=>/en[-_]US/i.test(v.lang));const pool=us.length?us:all;
-  const fem=/zira|aria|jenny|samantha|female|michelle|ava|allison|susan|emma|libby|sonia|karen|moira|tessa|google us english/i;
-  const mal=/david|mark|guy|\bmale|alex|daniel|tom|fred|ryan|christopher|eric|george|aaron|arthur|reed|rocko|eddy/i;
-  TTS.F=pool.find(v=>fem.test(v.name))||all.find(v=>fem.test(v.name))||null;
-  TTS.M=pool.find(v=>mal.test(v.name))||all.find(v=>mal.test(v.name))||null;
-  if(!TTS.F&&!TTS.M)TTS.F=pool[0];}
-if(TTS.ok){loadVoices();try{speechSynthesis.addEventListener('voiceschanged',loadVoices);}catch(e){speechSynthesis.onvoiceschanged=loadVoices;}}
-function splitSent(t){const m=String(t).match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g);return(m||[t]).map(x=>x.trim()).filter(Boolean);}
-function stopTTS(){TTS.token++;clearTimeout(TTS.wait);wake(false);if(TTS.ok){try{speechSynthesis.cancel();}catch(e){}}}
-function pickVoice(it){return TTS.plain?null:(it.who==='M'?(TTS.M||TTS.F):(TTS.F||TTS.M));}
-/* items: {t:읽을 말, who:'F'|'M'|'N'} 또는 {pause:ms}. opt: {awake:화면 켜 두기} */
-function speakSeq(items,onStep,onDone,opt){opt=opt||{};
-  if(!TTS.ok){toast('이 브라우저는 음성 읽기를 지원하지 않습니다. 크롬·엣지·사파리에서 열어 주세요.');return false;}
-  stopTTS();TTS.bad={};TTS.plain=false;loadVoices();const tk=TTS.token;let i=0;TTS.fails=0;if(opt.awake)wake(true);
-  const giveUp=function(){stopTTS();const m='이 브라우저에서 영어 음성을 재생하지 못했습니다. 크롬·엣지·사파리에서 열어 보세요.';toast(m);const e=$('#lst');if(e)e.textContent=m+' 급하면 아래 「스크립트 글로 보기」를 쓰세요.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));};
-  const next=function(){if(tk!==TTS.token)return;if(i>=items.length){wake(false);if(onDone)onDone();return;}
-    const it=items[i++];if(onStep)onStep(it);
-    if(it.pause){TTS.wait=setTimeout(next,it.pause/(S.rate||1));return;}
-    const parts=splitSent(it.t);let j=0;
-    const say=function(){if(tk!==TTS.token)return;if(j>=parts.length){TTS.wait=setTimeout(next,320);return;}
-      const txt=parts[j++];const u=new SpeechSynthesisUtterance(txt);const two=TTS.F&&TTS.M&&!TTS.plain;
-      const v=pickVoice(it);
-      if(v){u.voice=v;u.lang=v.lang;}else u.lang='en-US';
-      u.rate=S.rate||1;u.pitch=it.who==='N'?1:(two?1:(it.who==='M'?0.7:1.25));
-      const t0=Date.now();
-      /* 실패하면 그 목소리를 빼고 다른 목소리로 두 번까지, 그다음엔 목소리를 고르지 않고 언어만 알려 준다 */
-      const fail=function(){if(TTS.plain){giveUp();return;}if(v)TTS.bad[v.voiceURI]=1;loadVoices();if(++TTS.fails>2||!pickVoice(it))TTS.plain=true;j--;say();};
-      u.onend=function(){if(tk!==TTS.token)return;if(txt.length>12&&Date.now()-t0<60){fail();return;}TTS.fails=0;say();};
-      u.onerror=function(e){if(tk!==TTS.token)return;if(e&&(e.error==='interrupted'||e.error==='canceled'))return;fail();};
-      TTS.keep=u;speechSynthesis.speak(u);};
-    say();};
-  TTS.wait=setTimeout(next,80);return true;}
+/* 청취·단어장 파일 재생기. ls={o,m,from,to,end} 는 지금 트는 것.
+   o={src, dur, title, sub, steps:[앞뒤 단추로 옮길 자리(초)], cue(t)->{m:상태 글, id:강조할 칸}}
+   m: full 실전처럼 · body 지문만 · line 지문 한 줄 · day 하루치 단어 · word 단어 하나 */
+const LA=new Audio();LA.preload='auto';
+let ls=null,lsWant=null,lsGoal=null,lsWait=false,lsT=0;
+/* a 에서 t 초까지 시작한 것의 개수 */
+function lsAt(a,t){let i=0;while(i<a.length&&a[i]<=t+.05)i++;return i;}
+/* 청취 지문: p.au={src, first:첫 문항 번호, dur:전체 초, mb, q:[질문 시작], b:지문 안내, l:[줄 시작], e:지문 끝, a:답 고르기 안내, r:[질문 다시 시작]}  _src/audio/make_listening.py */
+function lsPart(p){const A=p.au;return{src:A.src,dur:A.dur,title:p.title_ko,sub:'청취 '+p.set+'세트 Part '+p.part,steps:A.q.concat(A.l,[A.a],A.r),cue:function(t){let i;
+  if(t<A.l[0]-.05){i=t<A.b-.05?lsAt(A.q,t):0;return{m:i?'질문 읽는 중 '+i+' / '+A.q.length:'안내'};}
+  if(t<A.e){i=lsAt(A.l,t);return{m:'지문 재생 중 '+i+' / '+A.l.length,id:'ln-'+i};}
+  i=lsAt(A.r,t);return{m:i?'질문 다시 읽는 중 '+i+' / '+A.r.length+' — 답을 고르세요':'안내'};}};}
+/* 단어장 하루치: d.au={src, dur, mb, w:[단어 시작], x:[예문 시작], e:[예문 끝]}  _src/audio/make_voca.py */
+function lsDay(d){return{src:d.au.src,dur:d.au.dur,title:d.d+'일차 단어',sub:d.n,steps:d.au.w,cue:function(t){const i=Math.max(1,lsAt(d.au.w,t)),o=d.ws[i-1];return{m:i+' / '+d.ws.length+' · '+o.w,id:'vi-'+o.i};}};}
+const lsNow=()=>lsWant!=null?lsWant:LA.currentTime;
+const lsOn=()=>!!ls&&!ls.end&&ls.m!=='word';
+/* 상태 글(#lst)과 멈춤 단추(#lsgo)를 맞춘다. 단추에 data-go 가 있으면(단어장) 멈춰 있을 때 그 이름으로 처음부터 튼다 */
+function lsBar(){$$('.ln.cur,.vi.cur').forEach(x=>x.classList.remove('cur'));
+  const e=$('#lst'),b=$('#lsgo'),on=!!ls&&!LA.paused,c=ls?ls.o.cue(lsNow()):null;
+  if(on&&'mediaSession' in navigator&&window.MediaMetadata&&ls.shown!==c.m){ls.shown=c.m;navigator.mediaSession.metadata=new MediaMetadata({title:ls.o.title,artist:ls.o.sub+' · '+c.m,artwork:[{src:'og-image.png',sizes:'1200x630',type:'image/png'}]});}
+  if(!e||!b)return;const go=b.dataset.go;
+  if(lsOn()){e.textContent=on&&lsWait?'불러오는 중…':(on?'':'멈춤 · ')+c.m;b.disabled=false;b.textContent=on?'멈춤':'이어 듣기';
+    const h=c.id&&document.getElementById(c.id);if(h){h.classList.add('cur');
+      if(ls.m==='day'&&ls.at!==c.id){ls.at=c.id;const q=h.getBoundingClientRect();if(q.top<64||q.bottom>window.innerHeight-96)h.scrollIntoView({block:'center',behavior:'smooth'});}}}
+  else{if(ls&&ls.m!=='word')e.textContent='재생이 끝났습니다.';else if(e.dataset.def)e.textContent=e.dataset.def;b.disabled=!go;b.textContent=go||'멈춤';}}
+function lsSeek(t){lsGoal=null;if(LA.readyState){lsWant=null;LA.currentTime=t;}else lsWant=t;}
+function lsPlay(o,m,from,to){clearTimeout(lsT);ls={o:o,m:m,from:from,to:to,end:false};
+  if(LA.error||LA.getAttribute('src')!==o.src){LA.src=o.src;LA.load();lsWait=true;}
+  lsSeek(from);lsGo();}
+function lsGo(){LA.defaultPlaybackRate=LA.playbackRate=S.rate||1;const r=LA.play();if(r)r.catch(function(e){if(e.name!=='AbortError'&&!LA.error)lsFail();});lsBar();}
+function lsFail(){lsWait=false;LA.pause();ls=null;lsBar();const m='음성 파일을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';toast(m);const e=$('#lst');if(e&&!e.dataset.def)e.textContent=m;}
+function lsEnd(){clearTimeout(lsT);if(!ls||ls.end)return;ls.end=true;LA.pause();lsBar();}
+/* 이 화면을 떠나면 끄고 파일도 놓아 준다 */
+function lsOff(){clearTimeout(lsT);if(!ls)return;ls=null;LA.pause();lsWant=lsGoal=null;lsWait=false;LA.removeAttribute('src');LA.load();if('mediaSession' in navigator)navigator.mediaSession.metadata=null;}
+/* 앞뒤 단추(잠금 화면에서도): 질문·지문 줄·단어 단위로 옮긴다. 3초 넘게 들었으면 「이전」은 그 처음으로 */
+function lsMove(d){if(!lsOn())return;const all=ls.o.steps.filter(t=>t>=ls.from-.01&&t<ls.to),now=lsNow(),i=lsAt(all,now)-1;
+  if(d>0){if(i+1<all.length)lsSeek(all[i+1]);}else lsSeek(i<0?ls.from:all[now-all[i]<3?Math.max(0,i-1):i]);lsBar();}
+/* 정한 자리에서 멈춘다. timeupdate 는 0.25초마다라 남은 시간이 짧으면 시계로 맞춘다 */
+function lsTick(){clearTimeout(lsT);if(!ls||ls.end||LA.paused||LA.seeking||lsWant!=null)return;const left=(ls.to-LA.currentTime)/LA.playbackRate;
+  if(left<=.02){lsEnd();return;}if(left<.5)lsT=setTimeout(lsTick,left*1000);lsBar();}
+LA.addEventListener('loadedmetadata',function(){if(lsWant!=null){LA.currentTime=lsGoal=lsWant;lsWant=null;}LA.playbackRate=S.rate||1;});
+LA.addEventListener('canplay',function(){if(lsGoal!=null&&Math.abs(LA.currentTime-lsGoal)>1.5)LA.currentTime=lsGoal;lsGoal=null;});
+LA.addEventListener('timeupdate',lsTick);
+LA.addEventListener('ended',lsEnd);
+/* 실전처럼 풀 때는 보기를 봐야 하니 화면이 저절로 꺼지지 않게 한다(전원 단추로 꺼도 소리는 이어진다) */
+LA.addEventListener('play',function(){if(ls&&ls.end){ls.end=false;ls.to=ls.o.dur+9;}wake(!!ls&&ls.m==='full');lsBar();}); /* 다 들은 뒤 잠금 화면에서 다시 누르면 이어서 끝까지 */
+LA.addEventListener('pause',function(){wake(false);lsBar();});
+LA.addEventListener('waiting',function(){lsWait=true;lsBar();});
+LA.addEventListener('playing',function(){lsWait=false;lsBar();});
+LA.addEventListener('error',function(){if(LA.getAttribute('src'))lsFail();});
 
 /* ---------- 문제 한 개 ---------- */
 function gText(q,graded){let t=esc(q.q);
@@ -127,7 +142,8 @@ function qHTML(q,o){
 function mkSession(o){return Object.assign({title:'',steps:[],answers:{},graded:false,i:0,tm:{},mock:0,reveal:{}},o);}
 function stepQs(st){return st.kind==='g'?st.ids.map(id=>QMAP[id]):PMAP[st.pid].qs;}
 function sessQs(s){return[].concat(...s.steps.map(stepQs));}
-function numMap(s){const m={};sessQs(s).forEach((q,i)=>{m[q.id]=i+1;});return m;}
+/* 청취 지문을 따로 풀 때도 음성이 읽어 주는 번호(모의고사와 같은 27~52)로 매긴다 */
+function numMap(s){const m={},p=s.steps.length===1&&s.steps[0].kind==='l'?PMAP[s.steps[0].pid]:null,n=p?p.au.first:1;sessQs(s).forEach((q,i)=>{m[q.id]=i+n;});return m;}
 function scoreOf(s){const r={g:[0,0],l:[0,0],r:[0,0],types:{}};sessQs(s).forEach(function(q){const ok=s.answers[q.id]===q.a;r[q.sec][1]++;if(ok)r[q.sec][0]++;if(q.sec==='g'){const t=r.types[q.type]||(r.types[q.type]=[0,0]);t[1]++;if(ok)t[0]++;}});return r;}
 function mkSingle(p){const r=p.sec==='r';return mkSession({title:(r?'독해':'청취')+' '+p.set+'세트 · Part '+p.part,steps:[{kind:p.sec,pid:p.id,label:'Part '+p.part,timer:r?{key:'r',sec:600}:null}]});}
 function mkGSet(n){return mkSession({title:'문법 실전 '+n+'세트',steps:[{kind:'g',ids:G.filter(q=>q.set===n).map(q=>q.id),label:'문법',timer:{key:'g',sec:1200}}]});}
@@ -151,13 +167,15 @@ function readHTML(p,s,nums){const g=s.graded;
   const qs=p.qs.map(q=>qHTML(q,{num:nums[q.id],picked:s.answers[q.id],graded:g})).join('');
   return '<div class="rd" data-tab="pass"><div class="tabs"><button class="on" data-act="tab" data-t="pass">지문</button><button data-act="tab" data-t="qs">문제 '+p.qs.length+'개</button></div>'+
     '<article class="pass"><div class="kind">Part '+p.part+' · '+(KIND[p.kind]||'')+'</div><h2>'+esc(p.title)+'</h2>'+(g?'<button class="lnk" data-act="ko">문단별 해석 보기 / 숨기기</button>':'')+paras+'</article><div class="qs">'+qs+'</div></div>';}
+const rateOpts=()=>[0.8,0.9,1,1.1].map(r=>'<option value="'+r+'"'+(+S.rate===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
 function listenHTML(p,s,nums){const g=s.graded,show=g||s.reveal[p.id];
-  const rates=[0.8,0.9,1,1.1].map(r=>'<option value="'+r+'"'+(+S.rate===r?' selected':'')+'>'+r.toFixed(1)+'배</option>').join('');
   let h='<div class="player"><div class="kind">Part '+p.part+' · '+LPART[p.part]+'</div><h2>'+esc(p.title_ko)+'</h2>'+
-    '<div class="pbtn"><button class="pri" data-act="play" data-m="full" data-pid="'+p.id+'">▶ 실전처럼 듣기</button><button data-act="play" data-m="body" data-pid="'+p.id+'">지문만 듣기</button><button data-act="stop">■ 정지</button></div>'+
-    '<div class="prow"><label>속도 <select data-chg="rate">'+rates+'</select></label>'+(g?'':'<label><input type="checkbox" data-chg="showq"'+(S.showQ?' checked':'')+'> 질문 글 보기</label>')+'</div>'+
-    '<div class="lst" id="lst">실전처럼 듣기: 질문 → 지문 → 질문 순서로 들려줍니다.</div>'+
-    (show?'':'<button class="lnk" data-act="reveal" data-pid="'+p.id+'">소리가 안 나오면: 스크립트 글로 보기</button>')+'</div>';
+    '<div class="pbtn"><button class="pri" data-act="play" data-m="full" data-pid="'+p.id+'">▶ 실전처럼 듣기</button><button data-act="play" data-m="body" data-pid="'+p.id+'">지문만 듣기</button><button id="lsgo" data-act="lsgo" disabled>멈춤</button></div>'+
+    '<div class="prow"><label>속도 <select data-chg="rate">'+rateOpts()+'</select></label>'+(g?'':'<label><input type="checkbox" data-chg="showq"'+(S.showQ?' checked':'')+'> 질문 글 보기</label>')+'</div>'+
+    '<div class="lst" id="lst">실전처럼 듣기: 질문 → 지문 → 질문 순서로 들려줍니다('+thMin(p.au.dur)+').</div>'+
+    '<p class="small muted">화면을 꺼도 이어집니다. 사람이 녹음한 것이 아니라 AI로 만든 음성입니다.</p>'+
+    '<div class="lnks"><a class="lnk thdl" href="'+p.au.src+'" download="listening_'+p.set+'_'+p.part+'.mp3">음성 파일 저장 ('+p.au.mb+'MB)</a>'+
+    (show?'':'<button class="lnk" data-act="reveal" data-pid="'+p.id+'">소리가 안 나오면: 스크립트 글로 보기</button>')+'</div></div>';
   if(show){h+='<div class="script">'+p.lines.map(function(ln,i){const nm=ln.s==='N'?'':'<b>'+esc((p.speakers&&p.speakers[ln.s])||ln.s)+'</b>';
       return '<button class="ln" id="ln-'+(i+1)+'" data-act="line" data-pid="'+p.id+'" data-n="'+i+'">'+nm+esc(ln.t)+(g&&p.lines_ko?'<small>'+esc(p.lines_ko[i])+'</small>':'')+'</button>';}).join('')+'</div>';}
   h+=p.qs.map(q=>qHTML(q,{num:nums[q.id],picked:s.answers[q.id],graded:g,hideQ:!g&&!S.showQ})).join('');
@@ -192,7 +210,7 @@ VIEWS.home=function(){
       '<button class="tile" data-act="nav" data-v="sheet"><b>핵심 이론</b><span>'+(CUE.length?'문법 유형 7가지 · 음성으로 듣기':'문법 유형 7가지 단서·함정')+'</span></button>'+
       (W.length?'<button class="tile" data-act="nav" data-v="voca"><b>단어장</b><span>'+(vCount(W).ok?'외운 단어 '+vCount(W).ok+' / '+W.length:W.length+'단어 · 하루 30개')+'</span></button>':'')+
       '<button class="tile" data-act="nav" data-v="rlist"><b>독해</b><span>지문 '+R.length+'개 · 문제 '+IDS.r.length+'개</span></button>'+
-      '<button class="tile" data-act="nav" data-v="llist"><b>청취</b><span>스크립트 '+L.length+'개 · 음성 읽기</span></button>'+
+      '<button class="tile" data-act="nav" data-v="llist"><b>청취</b><span>지문 '+L.length+'개 · 문제 '+IDS.l.length+'개</span></button>'+
       '<button class="tile" data-act="nav" data-v="mocks"><b>모의고사</b><span>'+mockSets().length+'회분 · 회당 80문항</span></button>'+
       '<button class="tile" data-act="nav" data-v="wrong"><b>오답 노트</b><span>'+(wn?wn+'문제 남음':'틀린 문제가 모입니다')+'</span></button>'+
       '<button class="tile" data-act="nav" data-v="calc"><b>점수 계산기</b><span>몇 개 맞으면 65점?</span></button>'+
@@ -229,7 +247,7 @@ VIEWS.rlist=function(){
   return{title:'독해',html:'<div class="card"><p class="small muted">실전은 지문 4개(전기 · 기사 · 백과사전 · 편지)에 7문항씩, 40분입니다. 지문 하나에 10분을 넘기지 않는 연습을 하세요. 마지막 두 문항은 늘 어휘(동의어) 문제입니다.</p></div>'+
     passList(R,p=>KIND[p.kind]||'')};};
 VIEWS.llist=function(){
-  return{title:'청취',html:'<div class="card"><p class="small muted">브라우저의 영어 음성으로 스크립트를 읽어 줍니다(녹음 파일이 아니라 실제 시험 성우와 다릅니다). 실전처럼 질문 글은 숨겨 두었고, 보기만 보고 풉니다. 채점하면 스크립트와 해석이 나옵니다.</p></div>'+
+  return{title:'청취',html:'<div class="card"><p class="small muted">지문과 질문을 음성 파일로 들려줍니다. 사람이 녹음한 것이 아니라 AI로 만든 음성이라 실제 시험 성우와 다릅니다. 실전처럼 질문 글은 숨겨 두었고, 보기만 보고 풉니다. 채점하면 스크립트와 해석이 나옵니다.</p><p class="small muted">화면을 꺼도 이어집니다. 꺼질 때 소리가 멈추면 크롬이나 사파리에서 열거나, 파일을 저장해 음악 앱으로 들으세요.</p></div>'+
     passList(L,p=>LPART[p.part])};};
 function mockSets(){return setsOf(R).filter(n=>L.some(p=>p.set===n)&&G.some(q=>q.set===n));}
 VIEWS.mocks=function(){
@@ -253,9 +271,9 @@ VIEWS.session=function(s){
   if(s.graded)bar+=multi?'<button'+(last?' class="pri"':'')+' data-act="toresult">결과로</button>':'<button data-act="retry">다시 풀기</button><button class="pri" data-act="back">목록으로</button>';
   else if(last)bar+='<button class="pri" data-act="grade">'+(multi?'제출하고 채점':'채점하기')+'</button>';
   h+='<div class="bar"><div class="barin">'+bar+'</div></div>';
-  return{title:s.title+(multi?' · '+st.label:''),wide:st.kind==='r',html:h,after:function(){timerFor(s,st);}};};
+  return{title:s.title+(multi?' · '+st.label:''),wide:st.kind==='r',html:h,after:function(){timerFor(s,st);lsBar();}};};
 VIEWS.result=function(s){
-  return{title:s.title+' 결과',html:summaryHTML(s)+'<button class="pri" style="width:100%;margin-bottom:8px" data-act="review">문제·해설 다시 보기</button><button class="btn" style="width:100%" data-act="home">홈으로</button><p class="small muted" style="margin-top:12px">틀린 문제는 오답 노트에 들어갔습니다. 청취는 실제 시험 음성이 아니라 브라우저 음성이라 체감 난이도가 다를 수 있습니다.</p>'};};
+  return{title:s.title+' 결과',html:summaryHTML(s)+'<button class="pri" style="width:100%;margin-bottom:8px" data-act="review">문제·해설 다시 보기</button><button class="btn" style="width:100%" data-act="home">홈으로</button><p class="small muted" style="margin-top:12px">틀린 문제는 오답 노트에 들어갔습니다. 청취는 실제 시험 음성이 아니라 AI로 만든 음성이라 체감 난이도가 다를 수 있습니다.</p>'};};
 
 VIEWS.wrong=function(){
   const ids=Object.keys(S.wrong).filter(id=>QMAP[id]);
@@ -328,7 +346,7 @@ AU.addEventListener('play',thBar);
 AU.addEventListener('waiting',function(){thWait=true;thBar();});
 AU.addEventListener('playing',function(){thWait=false;thBar();});
 AU.addEventListener('error',function(){if(AU.getAttribute('src'))thFail();});
-if('mediaSession' in navigator)[['previoustrack',()=>thMove(-1)],['nexttrack',()=>thMove(1)]].forEach(a=>{try{navigator.mediaSession.setActionHandler(a[0],a[1]);}catch(e){}});
+if('mediaSession' in navigator)[['previoustrack',()=>(ls?lsMove:thMove)(-1)],['nexttrack',()=>(ls?lsMove:thMove)(1)]].forEach(a=>{try{navigator.mediaSession.setActionHandler(a[0],a[1]);}catch(e){}});
 function thMark(){$$('details.sh').forEach(function(d,t){$$('.rule,tr,.egs,.in>p',d).forEach(function(e,r){const h=$('th',e)||$('b',e);
     e.dataset.act='thfrom';e.dataset.t=t;e.dataset.r=r;e.classList.add('thl');e.dataset.nm=e.className.includes('rule')?'핵심 규칙':(e.className.includes('egs')?'예문':h.textContent);});});thBar();}
 VIEWS.sheet=function(){
@@ -358,7 +376,7 @@ VIEWS.voca=function(){
   const c=vCount(W),nx=DAYS.find(d=>vCount(d.ws).ok<d.ws.length);
   return{title:'단어장',html:
     '<div class="card"><h2>외운 단어 '+c.ok+' <small class="muted">/ '+W.length+'</small></h2>'+vMeter(W)+
-      '<p class="small muted">시험 지문 갈래별로 하루 30개씩, '+DAYS.length+'일 분량입니다. 어휘 문제가 뜻이 가까운 말을 고르는 유형이라 단어마다 동의어를 붙였습니다.</p>'+
+      '<p class="small muted">시험 지문 갈래별로 하루 30개씩, '+DAYS.length+'일 분량입니다. 어휘 문제가 뜻이 가까운 말을 고르는 유형이라 단어마다 동의어를 붙였습니다. 발음은 AI로 만든 음성입니다.</p>'+
       '<div class="vbtn">'+(nx?'<button class="pri" data-act="vday" data-d="'+nx.d+'">'+nx.d+'일차 외우기</button>':'')+
       (c.no?'<button class="btn" data-act="vunk">모르는 단어 '+c.no+'개</button>':'')+'</div></div>'+
     '<div class="card"><h2>섞어서 퀴즈 20문제</h2><p class="small muted">모르는 단어와 안 외운 단어가 먼저 나옵니다. 맞히면 외운 단어로, 틀리면 모르는 단어로 표시됩니다.</p>'+
@@ -367,14 +385,17 @@ VIEWS.voca=function(){
 VIEWS.vday=function(p){
   const d=vDay(p.d),c=vCount(d.ws),i=DAYS.indexOf(d),pv=DAYS[i-1],nx=DAYS[i+1];
   const seg=[['','모두 보기'],['ko','뜻 가리기'],['en','영어 가리기']].map(o=>'<button class="'+((p.hide||'')===o[0]?'on':'')+'" data-act="vhide" data-h="'+o[0]+'">'+o[1]+'</button>').join('');
-  return{title:d.d+'일차 단어',html:
+  return{title:d.d+'일차 단어',after:lsBar,html:
     '<div class="card"><h2>'+esc(d.n)+'</h2><p class="small muted">'+esc(d.g)+' · 외움 <b id="vcnt">'+c.ok+'</b> / '+d.ws.length+'</p>'+
-      '<div class="vbtn"><button class="pri" data-act="vcard" data-d="'+d.d+'">카드로 외우기</button><button class="btn" data-act="vquiz" data-m="syn" data-d="'+d.d+'">동의어 퀴즈</button><button class="btn" data-act="vquiz" data-m="ko" data-d="'+d.d+'">뜻 퀴즈</button></div></div>'+
+      '<div class="vbtn"><button class="pri" data-act="vcard" data-d="'+d.d+'">카드로 외우기</button><button class="btn" data-act="vquiz" data-m="syn" data-d="'+d.d+'">동의어 퀴즈</button><button class="btn" data-act="vquiz" data-m="ko" data-d="'+d.d+'">뜻 퀴즈</button></div>'+
+      '<div class="prow" style="margin-top:8px"><label>듣기 속도 <select data-chg="rate">'+rateOpts()+'</select></label><a class="lnk thdl" href="'+d.au.src+'" download="'+d.au.src.split('?')[0].split('/').pop()+'">음성 파일 저장 ('+d.au.mb+'MB)</a></div>'+
+      '<p class="small muted">아래 「듣기」를 누르면 단어와 예문을 차례로 읽어 주고, 화면을 꺼도 이어집니다. 품사에 따라 발음이 달라지는 단어는 to나 a를 붙여 읽습니다. 사람이 녹음한 것이 아니라 AI로 만든 음성입니다.</p></div>'+
     '<div class="tabs3">'+seg+'</div>'+(p.hide?'<p class="hint">가려진 단어를 누르면 보입니다.</p>':'')+
     '<div class="vl'+(p.hide?' h-'+p.hide:'')+'">'+d.ws.map(vItem).join('')+'</div>'+
-    '<div class="vbtn">'+(pv?'<button class="btn" data-act="vgo" data-d="'+pv.d+'">← '+pv.d+'일차</button>':'')+(nx?'<button class="btn" data-act="vgo" data-d="'+nx.d+'">'+nx.d+'일차 →</button>':'')+'</div>'};};
+    '<div class="vbtn">'+(pv?'<button class="btn" data-act="vgo" data-d="'+pv.d+'">← '+pv.d+'일차</button>':'')+(nx?'<button class="btn" data-act="vgo" data-d="'+nx.d+'">'+nx.d+'일차 →</button>':'')+'</div>'+
+    '<div class="bar"><div class="barin"><span class="cnt" id="lst" data-def="단어·예문 '+thMin(d.au.dur)+'">단어·예문 '+thMin(d.au.dur)+'</span><button data-act="lsprev" aria-label="앞 단어">이전</button><button class="pri" id="lsgo" data-act="lsgo" data-go="듣기">듣기</button><button data-act="lsnext" aria-label="다음 단어">다음</button></div></div>'};};
 function vItem(o){const v=S.voc[o.w];
-  return '<div class="vi" data-act="vshow"><div class="vh"><b class="en" lang="en">'+esc(o.w)+'</b><span class="ps">'+POS[o.p]+'</span><button class="say" data-act="vsay" data-i="'+o.i+'" aria-label="'+esc(o.w)+' 발음 듣기">발음</button>'+
+  return '<div class="vi" id="vi-'+o.i+'" data-act="vshow"><div class="vh"><b class="en" lang="en">'+esc(o.w)+'</b><span class="ps">'+POS[o.p]+'</span><button class="say" data-act="vsay" data-i="'+o.i+'" aria-label="'+esc(o.w)+' 발음 듣기">발음</button>'+
     '<button class="kn'+(v===1?' on':(v===0?' no':''))+'" data-act="vknow" data-i="'+o.i+'" aria-pressed="'+(v===1)+'">'+(v===0?'모름':'외움')+'</button></div>'+
     '<div class="vm ko">'+esc(o.k)+'</div>'+(o.s.length?'<div class="vs en" lang="en">= '+esc(o.s.join(', '))+'</div>':'')+
     '<p class="ve en" lang="en">'+vEx(o)+'</p><p class="vt ko">'+esc(o.t)+'</p></div>';}
@@ -424,16 +445,17 @@ const ACT={
   vhide:function(b){cur().p.hide=b.dataset.h;renderKeep();},
   vshow:function(b){const l=b.closest('.vl');if(l&&/h-/.test(l.className))b.classList.toggle('show');},
   vknow:function(b){const o=W[+b.dataset.i],on=S.voc[o.w]!==1;if(on)S.voc[o.w]=1;else delete S.voc[o.w];save();b.className='kn'+(on?' on':'');b.textContent='외움';b.setAttribute('aria-pressed',on);const n=$('#vcnt');if(n)n.textContent=vCount(vDay(o.d).ws).ok;},
-  vsay:function(b){const o=W[+b.dataset.i];speakSeq([{t:o.w,who:'F'}].concat(b.dataset.ex?[{pause:300},{t:o.e.replace(/[\[\]]/g,''),who:'F'}]:[]));},
+  /* 하루치를 이어 듣는 중이면 그 단어로 옮겨 가고, 아니면 그 단어만(카드에서는 예문까지) 들려준다 */
+  vsay:function(b){const o=W[+b.dataset.i],d=vDay(o.d),A=d.au,k=o.i-d.ws[0].i;if(lsOn()&&!LA.paused){lsSeek(A.w[k]);lsBar();return;}lsPlay(lsDay(d),'word',A.w[k],b.dataset.ex?A.e[k]:A.x[k]-.1);},
   vcard:function(b){const d=vDay(+b.dataset.d);const l=d.ws.filter(o=>S.voc[o.w]!==1);go('vcard',vCards(shuffle((l.length?l:d.ws).map(o=>o.i)),d.d+'일차 카드'));},
   vunk:function(){go('vcard',vCards(shuffle(vUnknown().map(o=>o.i)),'모르는 단어'));},
   vopen:function(){const p=cur().p;if(p.open)return;p.open=true;renderKeep();},
-  vmark:function(b){const p=cur().p,o=W[p.ids[p.i]],k=+b.dataset.k;S.voc[o.w]=k;save();if(!k)p.no.push(o.i);p.i++;p.open=false;stopTTS();render();window.scrollTo(0,0);},
+  vmark:function(b){const p=cur().p,o=W[p.ids[p.i]],k=+b.dataset.k;S.voc[o.w]=k;save();if(!k)p.no.push(o.i);p.i++;p.open=false;lsEnd();render();window.scrollTo(0,0);},
   vagain:function(){go('vcard',vCards(shuffle(cur().p.no.slice()),'모르는 단어'),true);},
   vcq:function(){const p=vStart(cur().p.ids.map(i=>W[i]),'syn','동의어 퀴즈',30);if(p)go('vquiz',p,true);},
   vquiz:function(b){const d=b.dataset.d?vDay(+b.dataset.d):null,m=b.dataset.m;const p=vStart(d?d.ws:W,m,(d?d.d+'일차 ':'')+(m==='syn'?'동의어 퀴즈':'뜻 퀴즈'),d?30:20);if(p)go('vquiz',p);},
   vpick:function(b){const p=cur().p;if(p.picked!=null)return;const q=p.qs[p.i],o=W[q.i];p.picked=+b.dataset.k;const ok=p.picked===q.a;S.voc[o.w]=ok?1:0;save();if(ok)p.ok++;else p.no.push(o.i);renderKeep();},
-  vnext:function(){const p=cur().p;p.i++;p.picked=null;stopTTS();render();window.scrollTo(0,0);},
+  vnext:function(){const p=cur().p;p.i++;p.picked=null;lsEnd();render();window.scrollTo(0,0);},
   vmore:function(){const c=cur().p;const p=vStart(c.ws.map(i=>W[i]),c.m,c.title,c.n);if(p)go('vquiz',p,true);},
   nav:b=>go(b.dataset.v,{}),
   back:()=>history.back(),
@@ -452,7 +474,7 @@ const ACT={
   pick:function(b){const c=cur();
     if(c.name==='gquiz'){const p=c.p;if(p.picked!=null)return;const q=QMAP[p.ids[p.i]];p.picked=+b.dataset.i;const ok=p.picked===q.a;p.res[q.id]=ok;record(q.id,ok);save();if(ok)p.ok++;else p.wrongIds.push(q.id);renderKeep();const e=$('.ex');if(e&&e.getBoundingClientRect().bottom>window.innerHeight-70)e.scrollIntoView({block:'center',behavior:'smooth'});return;}
     if(c.name==='session'){const s=c.p;if(s.graded)return;s.answers[b.dataset.id]=+b.dataset.i;$$('button',b.parentNode).forEach(x=>x.classList.toggle('on',x===b));const n=$('#cnt');if(n)n.textContent=countHTML(s);keepMock(s);}},
-  step:function(b){const s=cur().p;stopTTS();s.i=+b.dataset.i;keepMock(s);render();window.scrollTo(0,0);},
+  step:function(b){const s=cur().p;lsOff();s.i=+b.dataset.i;keepMock(s);render();window.scrollTo(0,0);},
   grade:function(){const s=cur().p;const qs=sessQs(s);const un=qs.filter(q=>s.answers[q.id]==null).length;if(un&&!confirm('안 푼 문제가 '+un+'개 있습니다. 그대로 채점할까요?'))return;
     cleanup();s.graded=true;qs.forEach(q=>record(q.id,s.answers[q.id]===q.a));
     if(s.mock){const sc=scoreOf(s);S.mocks.push({set:s.mock,t:Date.now(),g:sc.g,l:sc.l,r:sc.r});S.cur=null;save();s.i=0;go('result',s,true);}else{save();render();window.scrollTo(0,0);}},
@@ -464,19 +486,16 @@ const ACT={
   evi:function(b){const el=document.getElementById(b.dataset.t);if(!el)return;const rd=el.closest('.rd');if(rd&&rd.dataset.tab!=='pass'&&window.matchMedia('(max-width:979px)').matches){rd.dataset.tab='pass';$$('.tabs button',rd).forEach(x=>x.classList.toggle('on',x.dataset.t==='pass'));}
     el.scrollIntoView({block:'center',behavior:'smooth'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');},
   reveal:function(b){const s=cur().p;if(!confirm('스크립트를 글로 보면 듣기 연습이 되지 않습니다. 볼까요?'))return;s.reveal[b.dataset.pid]=1;renderKeep();},
-  stop:function(){stopTTS();const e=$('#lst');if(e)e.textContent='정지했습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));},
-  line:function(b){const p=PMAP[b.dataset.pid],ln=p.lines[+b.dataset.n];$$('.ln.cur').forEach(x=>x.classList.remove('cur'));b.classList.add('cur');speakSeq([{t:ln.t,who:ln.s==='N'?(p.voice||'F'):ln.s}],null,()=>b.classList.remove('cur'));},
-  play:function(b){const p=PMAP[b.dataset.pid],s=cur().p,nums=numMap(s),full=b.dataset.m==='full',items=[];
-    if(full){items.push({t:'Part '+p.part+'. First, listen to the questions.',who:'N',msg:'안내'});p.qs.forEach((q,i)=>items.push({t:'Number '+nums[q.id]+'. '+q.q,who:'N',msg:'질문 읽는 중 '+(i+1)+' / '+p.qs.length}));items.push({pause:900});}
-    p.lines.forEach((ln,i)=>items.push({t:ln.t,who:ln.s==='N'?(p.voice||'F'):ln.s,msg:'지문 재생 중 '+(i+1)+' / '+p.lines.length,ln:i+1}));
-    if(full){items.push({pause:900});items.push({t:'Now answer the questions.',who:'N',msg:'안내'});p.qs.forEach(function(q,i){items.push({t:'Number '+nums[q.id]+'. '+q.q,who:'N',msg:'질문 다시 읽는 중 '+(i+1)+' / '+p.qs.length+' — 답을 고르세요'});items.push({pause:6000});});}
-    speakSeq(items,function(it){const e=$('#lst');if(e&&it.msg)e.textContent=it.msg;$$('.ln.cur').forEach(x=>x.classList.remove('cur'));if(it.ln){const l=document.getElementById('ln-'+it.ln);if(l)l.classList.add('cur');}},
-      function(){const e=$('#lst');if(e)e.textContent='재생이 끝났습니다.';$$('.ln.cur').forEach(x=>x.classList.remove('cur'));},{awake:true});}
+  lsgo:function(){if(lsOn()){if(LA.paused)lsGo();else LA.pause();}else if(cur().name==='vday'){const d=vDay(cur().p.d);lsPlay(lsDay(d),'day',0,d.au.dur+9);}},
+  lsprev:()=>lsMove(-1),
+  lsnext:()=>lsMove(1),
+  line:function(b){const p=PMAP[b.dataset.pid],i=+b.dataset.n,A=p.au;lsPlay(lsPart(p),'line',A.l[i],i+1<A.l.length?A.l[i+1]-.05:A.e);},
+  play:function(b){const p=PMAP[b.dataset.pid],A=p.au;if(b.dataset.m==='full')lsPlay(lsPart(p),'full',0,A.dur+9);else lsPlay(lsPart(p),'body',A.l[0],A.e);}
 };
 const CHG={
   thrate:function(e){S.thRate=+e.value;save();AU.defaultPlaybackRate=AU.playbackRate=S.thRate;},
   threp:function(e){S.thRep=e.checked;save();},
-  rate:e=>{S.rate=+e.value;save();},
+  rate:e=>{S.rate=+e.value;save();LA.defaultPlaybackRate=LA.playbackRate=S.rate;},
   showq:e=>{S.showQ=e.checked;save();renderKeep();},
   gn:e=>{S.gN=e.value;save();},
   exam:function(e){if(e.value==='x'){S.examX=1;if(EXAMS.some(x=>x[1]===S.examDate))S.examDate='';}else{S.examX=0;S.examDate=e.value;}save();render();},
@@ -494,6 +513,6 @@ document.addEventListener('keydown',function(e){const c=cur();if(!c||e.ctrlKey||
   if(p.picked==null){const k=e.key.toLowerCase();const i='1234'.indexOf(k)>=0?'1234'.indexOf(k):'abcd'.indexOf(k);if(i>=0&&k.length===1){const b=$$('.ch button')[i];if(b){e.preventDefault();b.click();}}}
   else if(e.key==='Enter'||e.key===' '||e.key==='ArrowRight'){e.preventDefault();ACT[c.name==='vquiz'?'vnext':'gnext']();}});
 if(S.cur){try{sessQs(S.cur).forEach(q=>{if(!q)throw 0;});}catch(e){S.cur=null;}}
-window.__gs={W:W,DAYS:DAYS,vMakeQ:vMakeQ,S:()=>S,stack:stack,G:G,R:R,L:L,QMAP:QMAP,TTS:TTS,TH:TH,CUE:CUE,AU:AU,WL:WL};
+window.__gs={W:W,DAYS:DAYS,vMakeQ:vMakeQ,S:()=>S,stack:stack,G:G,R:R,L:L,QMAP:QMAP,TH:TH,CUE:CUE,AU:AU,WL:WL,LA:LA,ls:()=>ls};
 go('home',{});
 })();

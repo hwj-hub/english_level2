@@ -129,6 +129,8 @@ code{font-family:inherit;font-weight:700;color:var(--pri)}
 .thb{width:100%;margin:2px 0 8px}.thb small{font-weight:500;color:var(--sub);margin-left:4px}
 .thl{cursor:pointer}.thl.cur{background:var(--pri-soft);box-shadow:-4px 0 0 var(--pri)}.rule.thl.cur{outline:2px solid var(--pri)}
 .thdl{display:inline-flex;align-items:center}
+.lnks{display:flex;gap:4px 18px;flex-wrap:wrap}
+.pbtn button:disabled{opacity:.45}
 #thnow b{display:block;color:var(--ink);font-size:15px}
 /* 단어장 */
 .vbtn{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}.vbtn .btn,.vbtn .pri{flex:1 1 auto}
@@ -137,6 +139,7 @@ code{font-family:inherit;font-weight:700;color:var(--pri)}
 .tabs3 button{flex:1;min-height:42px;border:0;border-radius:9px;background:none;font-size:14px;font-weight:600}
 .tabs3 button.on{background:var(--card);color:var(--pri)}
 .vi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:0 0 8px}
+.vi.cur{border-color:var(--pri);background:var(--pri-soft)}
 .vh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.vh>b{font-size:20px;line-height:1.3}
 .ps{font-size:13px;color:var(--sub);flex:1}
 .say,.kn{flex:none;min-height:40px;padding:4px 12px;border:1px solid var(--line);border-radius:10px;background:none;font-size:14px}
